@@ -1,38 +1,76 @@
+import hmac
 import os
-import streamlit as st
 import pandas as pd
+import streamlit as st
 from engine.alpaca_broker import AlpacaPaperBroker
 
 st.set_page_config(page_title="InverSync Swing Trading", page_icon="🎯", layout="wide")
 
+
+def verificar_acceso() -> bool:
+    """Bloquea el panel con la contraseña configurada en st.secrets['auth']['password']."""
+    if st.session_state.get("autenticado", False):
+        return True
+
+    clave_esperada = ""
+    try:
+        if "auth" in st.secrets:
+            clave_esperada = str(st.secrets["auth"].get("password", "")).strip()
+    except Exception:
+        clave_esperada = ""
+
+    st.title("🔒 Acceso Privado — InverSync Swing Trading")
+    if not clave_esperada:
+        st.error(
+            "Acceso bloqueado por seguridad: falta configurar `[auth] password` "
+            "en los Secrets de Streamlit Cloud."
+        )
+        return False
+
+    with st.form("form_login_swing"):
+        clave_ingresada = st.text_input("Contraseña de acceso:", type="password")
+        entrar = st.form_submit_button("Ingresar", use_container_width=True)
+
+    if entrar:
+        if hmac.compare_digest(clave_ingresada.strip(), clave_esperada):
+            st.session_state["autenticado"] = True
+            st.rerun()
+        else:
+            st.error("❌ Contraseña incorrecta.")
+    return False
+
+
+if not verificar_acceso():
+    st.stop()
+
 st.title("🎯 InverSync Swing Trading — US Equities (Paper Mode)")
 st.caption("Sistema modular en gráficos diarios (1D) · Regla del 0.30% · Ratio 1:3 · Validación Time Machine")
 
-# Lectura segura desde Streamlit Secrets o variables de entorno
-default_key = os.environ.get("ALPACA_API_KEY", "")
-default_sec = os.environ.get("ALPACA_SECRET_KEY", "")
+# Lectura segura solo desde Secrets o variables de entorno (sin exponer llaves en pantalla)
+api_k = os.environ.get("ALPACA_API_KEY", "").strip()
+sec_k = os.environ.get("ALPACA_SECRET_KEY", "").strip()
 try:
     if "alpaca" in st.secrets:
-        default_key = st.secrets["alpaca"].get("api_key", default_key)
-        default_sec = st.secrets["alpaca"].get("secret_key", default_sec)
+        api_k = str(st.secrets["alpaca"].get("api_key", api_k)).strip()
+        sec_k = str(st.secrets["alpaca"].get("secret_key", sec_k)).strip()
 except Exception:
     pass
 
 with st.sidebar:
-    st.markdown("### 🔌 Conexión Alpaca Paper")
-    api_k = st.text_input("API Key ID:", value=default_key, type="password")
-    sec_k = st.text_input("Secret Key:", value=default_sec, type="password")
+    st.markdown("### ⚙️ Configuración de Riesgo")
     riesgo_pct = st.select_slider(
         "Riesgo por Operación (%):",
         options=[0.25, 0.30, 0.50, 1.00],
         value=0.30,
     )
+    st.divider()
+    st.caption("🔐 Credenciales Alpaca protegidas en Secrets.")
+    if st.button("🔒 Cerrar Sesión", use_container_width=True):
+        st.session_state["autenticado"] = False
+        st.rerun()
 
 if not api_k or not sec_k:
-    st.info(
-        "🔑 Ingresa tus credenciales de **Alpaca Paper Trading** en la barra lateral "
-        "o en los **Secrets** de Streamlit Cloud para iniciar."
-    )
+    st.error("❌ Faltan las credenciales `[alpaca]` en los Secrets de Streamlit Cloud.")
 else:
     try:
         broker = AlpacaPaperBroker(api_key=api_k, secret_key=sec_k, paper_only=True)
@@ -48,10 +86,10 @@ else:
         st.success(f"✅ Conectado a Cuenta Paper `#{cuenta['id']}` ({cuenta['status']}) — {estado_mkt}")
 
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Capital Total (Equity)", f"US${cuenta['equity']:,.2f}")
-        c2.metric("Efectivo Disponible", f"US${cuenta['cash']:,.2f}")
-        c3.metric(f"Riesgo Máx. por Trade ({riesgo_pct:.2f}%)", f"US${riesgo_usd:,.2f}")
-        c4.metric("Poder de Compra", f"US${cuenta['buying_power']:,.2f}")
+        c1.metric("Capital Total (Equity)", f"${cuenta['equity']:,.2f}")
+        c2.metric("Efectivo Disponible", f"${cuenta['cash']:,.2f}")
+        c3.metric(f"Riesgo Máx. ({riesgo_pct:.2f}%)", f"${riesgo_usd:,.2f}")
+        c4.metric("Poder de Compra", f"${cuenta['buying_power']:,.2f}")
 
         st.divider()
         col_p, col_o = st.columns(2)
