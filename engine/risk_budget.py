@@ -43,6 +43,8 @@ def evaluar_orden_swing(
     max_por_sector: int = 2,
     max_peso_posicion_pct: float = 25.0,
     ratio_minimo: float = 2.0,
+    min_seniales_backtest: int = 5,
+    bloquear_backtest_negativo: bool = True,
 ) -> Dict[str, Any]:
     """
     Audita una propuesta de operación Swing 1D, calcula el tamaño exacto en acciones enteras
@@ -164,6 +166,11 @@ def evaluar_orden_swing(
         msg = "Ejecuta primero la Time Machine (10,000 simulaciones) antes de habilitar el envío."
         bloqueos.append(msg)
         agregar_check("Filtro Time Machine", "🔴 BLOCK", msg)
+        agregar_check(
+            "Backtest Histórico (2A)",
+            "⚪ PENDIENTE",
+            "Se auditará automáticamente al ejecutar la Time Machine.",
+        )
     else:
         esp_r = float(tm_resultado.get("esperanza_r", 0.0))
         pct_obj = float(tm_resultado.get("pct_objetivo", 0.0))
@@ -178,7 +185,46 @@ def evaluar_orden_swing(
         else:
             agregar_check("Filtro Time Machine", "🟢 PASS", f"Ventaja favorable ({esp_r:+.3f}R | TP {pct_obj:.1f}%).")
 
-    # 9. Alertas preventivas de microestructura (Gap bajista, amplitud de Stop, horario)
+        # 9. Validación de Backtest Histórico Real (últimos 2 años)
+        bt = tm_resultado.get("backtest_real") or {}
+        bt_total = int(bt.get("total", 0))
+        bt_obj = int(bt.get("objetivo", 0))
+        bt_stop = int(bt.get("stop", 0))
+        bt_esp_r = float(bt.get("esperanza_r", 0.0))
+
+        if bt_total < min_seniales_backtest:
+            msg = (
+                f"Muestra histórica reducida ({bt_total} señales en 2 años; ref. mín. {min_seniales_backtest}). "
+                f"Esperanza: {bt_esp_r:+.3f}R ({bt_obj} TP / {bt_stop} SL)."
+            )
+            alertas.append(msg)
+            agregar_check("Backtest Histórico (2A)", "🟡 WARN", msg)
+        elif bt_esp_r <= 0.0:
+            msg = (
+                f"Esperanza histórica negativa o nula ({bt_esp_r:+.3f}R en {bt_total} señales: "
+                f"{bt_obj} TP / {bt_stop} SL). Patrón sin respaldo en 2 años."
+            )
+            if bloquear_backtest_negativo:
+                bloqueos.append(msg)
+                agregar_check("Backtest Histórico (2A)", "🔴 BLOCK", msg)
+            else:
+                alertas.append(msg)
+                agregar_check("Backtest Histórico (2A)", "🟡 WARN", msg)
+        elif bt_obj == 0:
+            msg = (
+                f"Esperanza histórica positiva ({bt_esp_r:+.3f}R en {bt_total} señales), "
+                f"pero con 0 objetivos alcanzados dentro del horizonte ({bt_stop} SL)."
+            )
+            alertas.append(msg)
+            agregar_check("Backtest Histórico (2A)", "🟡 WARN", msg)
+        else:
+            agregar_check(
+                "Backtest Histórico (2A)",
+                "🟢 PASS",
+                f"Historial favorable ({bt_esp_r:+.3f}R en {bt_total} señales: {bt_obj} TP / {bt_stop} SL).",
+            )
+
+    # 10. Alertas preventivas de microestructura (Gap bajista, amplitud de Stop, horario)
     gap_info = detectar_gap_ultima_vela(df_1d)
     if gap_info["alerta_gap"]:
         msg = (
