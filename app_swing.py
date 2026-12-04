@@ -527,4 +527,458 @@ with tab_radar:
             st.write(f"**Modo A (Tendencia):** {fila_sel['Modo A (EMAs)']}")
             st.write(f"**Modo B (Regresión):** {fila_sel['Modo B (Regresión)']}")
             st.write(f"**RSI (14):** `{fila_sel['RSI 14']}` · **Z-Score:** `{fila_sel['Z-Score']}`")
-            st.write(f"**ATR (14):** `${fila_sel['ATR 14 ($)']:.2f}`") st.write(f"**Vol. Prom. 20d:** `${liq['
+            st.write(f"**ATR (14):** `${fila_sel['ATR 14 ($)']:.2f}`")
+            st.write(f"**Vol. Prom. 20d:** `${liq['volumen_usd_20d'] / 1e6:,.1f}M/día`")
+            st.write(f"**Stop Sugerido:** `${fila_sel['Stop Sugerido ($)']:,.2f}` (`-{fila_sel['Dist. Stop (%)']:.2f}%`)")
+            st.write(f"**Objetivo 1:3:** `${fila_sel['Objetivo 1:3 ($)']:,.2f}`")
+            st.caption("👉 Pasa a la pestaña **🧪 2. Time Machine y Boleta** para simular 10,000 escenarios y auditar el envío.")
+
+# ==============================================================================
+# PESTAÑA 2: TIME MACHINE Y BOLETA (PASS / BLOCK)
+# ==============================================================================
+with tab_boleta:
+    if df_radar.empty:
+        st.warning("⚠️ Escanea primero el Swingfolio 30 en la Pestaña 1.")
+    else:
+        opciones_tk = df_radar["Ticker"].tolist()
+        tk_default = st.session_state.get("ticker_activo", opciones_tk[0])
+        if tk_default not in opciones_tk:
+            tk_default = opciones_tk[0]
+
+        col_sel, col_modo, col_hor = st.columns([1.4, 1.3, 1.3])
+        with col_sel:
+            tk_boleta = st.selectbox(
+                "Activo a auditar:",
+                options=opciones_tk,
+                index=opciones_tk.index(tk_default),
+                key="sel_tk_boleta",
+            )
+            st.session_state["ticker_activo"] = tk_boleta
+
+        fila_b = df_radar[df_radar["Ticker"] == tk_boleta].iloc[0]
+        df_b = datos_1d[tk_boleta]
+
+        estado_b = str(fila_b["Estado"])
+        idx_modo_def = 0
+        if "EMA" in estado_b:
+            idx_modo_def = 1
+        elif "FIN CICLO" in estado_b:
+            idx_modo_def = 2
+
+        with col_modo:
+            modo_tm = st.selectbox(
+                "Regla para Backtest 2 Años:",
+                options=["AMBOS", "EMA", "ZONA_ROJA"],
+                index=idx_modo_def,
+                key=f"modo_tm_{tk_boleta}",
+            )
+        with col_hor:
+            horizonte_tm = st.slider(
+                "Horizonte Swing (días hábiles):",
+                min_value=10,
+                max_value=30,
+                value=20,
+                step=5,
+                key=f"hor_tm_{tk_boleta}",
+            )
+
+        st.markdown("#### 1️⃣ Niveles de la Operación (Editable antes de simular)")
+        p1, p2, p3, p4 = st.columns([1.0, 1.0, 1.0, 1.2])
+        with p1:
+            entry_in = st.number_input(
+                "Precio de Entrada ($):",
+                min_value=0.05,
+                value=float(fila_b["Cierre ($)"]),
+                step=0.10,
+                format="%.2f",
+                key=f"entry_{tk_boleta}",
+            )
+        with p2:
+            stop_in = st.number_input(
+                "Stop Loss ($):",
+                min_value=0.01,
+                value=float(fila_b["Stop Sugerido ($)"]),
+                step=0.10,
+                format="%.2f",
+                key=f"stop_{tk_boleta}",
+            )
+        with p3:
+            tp_default = round(entry_in + 3.0 * max(0.01, entry_in - stop_in), 2)
+            tp_in = st.number_input(
+                "Take Profit ($):",
+                min_value=0.05,
+                value=float(fila_b["Objetivo 1:3 ($)"]),
+                step=0.10,
+                format="%.2f",
+                key=f"tp_{tk_boleta}",
+                help=f"Referencia exacta 1:3 con tus niveles actuales: ${tp_default:,.2f}",
+            )
+        with p4:
+            tipo_orden = st.radio(
+                "Tipo de Orden de Entrada:",
+                options=["Limit (Precio exacto)", "Market (Apertura/Vivo)"],
+                index=0 if not mercado_abierto else 1,
+                key=f"tipo_ord_{tk_boleta}",
+            )
+
+        huella_tm = (
+            tk_boleta,
+            round(entry_in, 2),
+            round(stop_in, 2),
+            round(tp_in, 2),
+            int(horizonte_tm),
+            str(modo_tm),
+        )
+        tm_cache: Dict[Any, Dict[str, Any]] = st.session_state.get("tm_cache", {})
+
+        col_run, col_hint = st.columns([1.6, 2.4])
+        with col_run:
+            correr_tm = st.button(
+                "⏳ Ejecutar Time Machine (10,000 sims)",
+                type="primary",
+                use_container_width=True,
+            )
+        with col_hint:
+            st.caption(
+                f"Estado Radar: **{fila_b['Estado']}** · Sector: **{fila_b['Sector']}** · "
+                f"Ratio actual: **{round((tp_in - entry_in) / max(0.01, entry_in - stop_in), 2):.2f}R**"
+            )
+
+        if correr_tm:
+            try:
+                with st.spinner(f"Simulando 10,000 trayectorias de {horizonte_tm} días para {tk_boleta}..."):
+                    res_tm = ejecutar_time_machine_1d(
+                        df_1d=df_b,
+                        entry_price=entry_in,
+                        stop_price=stop_in,
+                        tp_price=tp_in,
+                        modo_senial=modo_tm,
+                        horizonte_dias=horizonte_tm,
+                        n_sims=10000,
+                    )
+                tm_cache[huella_tm] = res_tm
+                st.session_state["tm_cache"] = tm_cache
+            except Exception as err_tm:
+                st.error(f"❌ Error en Time Machine: {err_tm}")
+
+        tm_actual = tm_cache.get(huella_tm)
+
+        if tm_actual is not None:
+            st.divider()
+            st.markdown(f"#### 2️⃣ Resultado Time Machine — {tm_actual['veredicto']}")
+
+            t1, t2, t3, t4, t5 = st.columns(5)
+            t1.metric("🎯 Llegó a Objetivo", f"{tm_actual['pct_objetivo']:.1f}%")
+            t2.metric("🛑 Tocó Stop Loss", f"{tm_actual['pct_stop']:.1f}%")
+            t3.metric("⏳ Sin Resolver", f"{tm_actual['pct_abierto']:.1f}%")
+            t4.metric("⚖️ Esperanza (R)", f"{tm_actual['esperanza_r']:+.3f}R")
+            t5.metric("🏆 Win Rate Resueltas", f"{tm_actual['win_rate_resueltas_pct']:.1f}%")
+
+            bt = tm_actual["backtest_real"]
+            st.caption(
+                f"**Backtest real (últimos 2 años, modo `{modo_tm}`):** "
+                f"`{bt['total']}` señales detectadas · `{bt['objetivo']}` Objetivo · "
+                f"`{bt['stop']}` Stop · `{bt['sin_resolver']}` sin resolver al día {horizonte_tm} · "
+                f"Esperanza histórica: **`{bt['esperanza_r']:+.3f}R`**."
+            )
+
+            fig_tm = construir_grafico_timemachine(
+                ticker=tk_boleta,
+                tm_res=tm_actual,
+                entry_price=entry_in,
+                stop_price=stop_in,
+                tp_price=tp_in,
+            )
+            st.plotly_chart(fig_tm, use_container_width=True)
+
+        st.divider()
+        eval_riesgo = evaluar_orden_swing(
+            ticker=tk_boleta,
+            sector=str(fila_b["Sector"]),
+            entry_price=entry_in,
+            stop_price=stop_in,
+            tp_price=tp_in,
+            cuenta=cuenta,
+            posiciones_abiertas=posiciones_activas,
+            ordenes_abiertas=ordenes_abiertas,
+            mapa_sectores=mapa_sectores,
+            riesgo_pct=riesgo_pct,
+            tm_resultado=tm_actual,
+            df_1d=df_b,
+            mercado_abierto=mercado_abierto,
+            max_posiciones=max_posiciones,
+            max_por_sector=max_por_sector,
+        )
+
+        st.markdown(f"#### 3️⃣ Auditoría de Riesgo y Boleta 0.30% — {eval_riesgo['veredicto']}")
+
+        col_aud, col_bol = st.columns([1.8, 1.0])
+        with col_aud:
+            df_checks = pd.DataFrame(eval_riesgo["checks"])
+            st.dataframe(
+                df_checks,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "Regla": st.column_config.TextColumn(width="medium"),
+                    "Estado": st.column_config.TextColumn(width="small"),
+                    "Detalle": st.column_config.TextColumn(width="large"),
+                },
+            )
+
+        with col_bol:
+            bol = eval_riesgo["boleta"]
+            st.markdown("**🧾 Resumen de Orden Bracket GTC**")
+            st.write(f"- **Activo:** `{bol['ticker']}` ({bol['sector']})")
+            st.write(f"- **Cantidad:** `{bol['qty_entera']}` acciones enteras")
+            st.write(f"- **Tipo:** `{tipo_orden}`")
+            st.write(f"- **Entrada ref.:** `${bol['entry_price']:,.2f}`")
+            st.write(f"- **Stop Loss:** `${bol['stop_price']:,.2f}` (`-{bol['dist_stop_pct']:.2f}%`)")
+            st.write(f"- **Take Profit:** `${bol['tp_price']:,.2f}` (`{bol['ratio_r']:.2f}R`)")
+            st.write(f"- **Inversión aprox.:** `${bol['inversion_usd']:,.2f}` ({bol['peso_cuenta_pct']:.1f}% cuenta)")
+            st.write(f"- **Pérdida planeada:** `-${bol['perdida_planeada_usd']:,.2f}` ({bol['riesgo_real_pct']:.2f}%)")
+            st.write(f"- **Objetivo estimado:** `+${bol['ganancia_objetivo_usd']:,.2f}`")
+
+            if not eval_riesgo["aprobada"]:
+                st.error("🛑 **Envío bloqueado** hasta resolver las reglas marcadas en rojo.")
+            else:
+                if eval_riesgo["alertas"]:
+                    st.warning("⚠️ Aprobada con alertas preventivas. Revisa las filas en amarillo antes de confirmar.")
+
+                confirmado = st.checkbox(
+                    f"Confirmo enviar orden Bracket GTC en cuenta Paper (#{cuenta['id']}) por {bol['qty_entera']} acc. de {bol['ticker']}.",
+                    key=f"chk_confirm_{tk_boleta}",
+                )
+                enviar_btn = st.button(
+                    "🚀 Enviar Orden Bracket GTC a Alpaca Paper",
+                    type="primary",
+                    disabled=not confirmado,
+                    use_container_width=True,
+                )
+
+                if enviar_btn and confirmado:
+                    try:
+                        limit_px = bol["entry_price"] if tipo_orden.startswith("Limit") else None
+                        resp_orden = broker.enviar_orden_bracket_gtc(
+                            symbol=bol["ticker"],
+                            qty_entera=bol["qty_entera"],
+                            stop_price=bol["stop_price"],
+                            take_profit_price=bol["tp_price"],
+                            limit_entry_price=limit_px,
+                        )
+                        st.success(
+                            f"✅ Orden Bracket GTC aceptada por Alpaca Paper "
+                            f"(ID: `{resp_orden.get('id', 'N/A')}` · Estado: `{resp_orden.get('status', 'N/A')}`)."
+                        )
+                    except Exception as err_ord:
+                        st.error(f"❌ Alpaca rechazó la orden: {err_ord}")
+
+# ==============================================================================
+# PESTAÑA 3: CUENTA PAPER, ÓRDENES BRACKET Y GESTIÓN ACTIVA
+# ==============================================================================
+with tab_cuenta:
+    if st.button("🔄 Actualizar Posiciones y Órdenes de Alpaca"):
+        st.rerun()
+
+    st.markdown("#### 📂 Posiciones Activas en Alpaca")
+    if posiciones_activas:
+        filas_pos: List[Dict[str, Any]] = []
+        for p in posiciones_activas:
+            filas_pos.append(
+                {
+                    "Ticker": p.get("symbol"),
+                    "Sector": mapa_sectores.get(str(p.get("symbol", "")).upper(), "Otro"),
+                    "Cant.": float(p.get("qty", 0)),
+                    "Entrada Prom. ($)": float(p.get("avg_entry_price", 0)),
+                    "Precio Actual ($)": float(p.get("current_price", 0)),
+                    "Valor Mercado ($)": float(p.get("market_value", 0)),
+                    "PnL Abierto ($)": float(p.get("unrealized_pl", 0)),
+                    "PnL (%)": float(p.get("unrealized_plpc", 0)) * 100.0,
+                }
+            )
+        df_pos = pd.DataFrame(filas_pos)
+        st.dataframe(
+            df_pos,
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Entrada Prom. ($)": st.column_config.NumberColumn(format="$%.2f"),
+                "Precio Actual ($)": st.column_config.NumberColumn(format="$%.2f"),
+                "Valor Mercado ($)": st.column_config.NumberColumn(format="$%.2f"),
+                "PnL Abierto ($)": st.column_config.NumberColumn(format="$%.2f"),
+                "PnL (%)": st.column_config.NumberColumn(format="%.2f%%"),
+            },
+        )
+
+        with st.expander("🛑 Cerrar una Posición Abierta (cancela automáticamente su SL/TP)"):
+            simbolos_pos = [str(p.get("symbol")) for p in posiciones_activas]
+            tk_cerrar = st.selectbox("Selecciona el ticker a cerrar a mercado:", options=simbolos_pos, key="sel_cerrar_pos")
+            conf_cerrar = st.checkbox(
+                f"Confirmo cerrar la posición completa de {tk_cerrar} y cancelar sus órdenes asociadas.",
+                key="chk_cerrar_pos",
+            )
+            if st.button("⚡ Cerrar Posición Ahora", disabled=not conf_cerrar, key="btn_cerrar_pos"):
+                try:
+                    broker.cerrar_posicion(tk_cerrar)
+                    st.success(f"✅ Solicitud de cierre enviada para {tk_cerrar}.")
+                    st.rerun()
+                except Exception as err_c:
+                    st.error(f"❌ No fue posible cerrar {tk_cerrar}: {err_c}")
+    else:
+        st.caption("Sin posiciones abiertas en este momento.")
+
+    st.divider()
+    st.markdown("#### 🛡️ Órdenes Bracket / Pendientes (con Niveles Anidados)")
+    if ordenes_abiertas:
+        filas_ord: List[Dict[str, Any]] = []
+        opciones_cancelar: Dict[str, str] = {}
+
+        for o in ordenes_abiertas:
+            niveles = broker.extraer_niveles_bracket(o)
+            lim_p = float(o["limit_price"]) if o.get("limit_price") else None
+            sl_p = niveles["sl_price"] if niveles["sl_price"] is not None else (
+                float(o["stop_price"]) if o.get("stop_price") else None
+            )
+            tp_p = niveles["tp_price"]
+            oid = str(o.get("id", ""))
+            tk_o = str(o.get("symbol", "")).upper()
+
+            filas_ord.append(
+                {
+                    "Ticker": tk_o,
+                    "Lado": o.get("side"),
+                    "Tipo": o.get("type"),
+                    "Cant.": o.get("qty"),
+                    "Entrada ($)": lim_p,
+                    "Stop Loss ($)": sl_p,
+                    "Take Profit ($)": tp_p,
+                    "Clase": o.get("order_class") or "simple",
+                    "Vigencia": o.get("time_in_force"),
+                    "Estado": o.get("status"),
+                }
+            )
+            etiqueta = f"{tk_o} · {o.get('side', '').upper()} {o.get('qty')} ({o.get('status')}) · ID {oid[:8]}"
+            opciones_cancelar[etiqueta] = oid
+
+        df_ord = pd.DataFrame(filas_ord)
+        st.dataframe(
+            df_ord,
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Entrada ($)": st.column_config.NumberColumn(format="$%.2f"),
+                "Stop Loss ($)": st.column_config.NumberColumn(format="$%.2f"),
+                "Take Profit ($)": st.column_config.NumberColumn(format="$%.2f"),
+            },
+        )
+
+        with st.expander("🗑️ Cancelar una Orden Pendiente"):
+            ord_sel_label = st.selectbox(
+                "Selecciona la orden pendiente a cancelar:",
+                options=list(opciones_cancelar.keys()),
+                key="sel_cancelar_ord",
+            )
+            conf_canc = st.checkbox(
+                f"Confirmo cancelar la orden seleccionada ({ord_sel_label}).",
+                key="chk_cancelar_ord",
+            )
+            if st.button("🗑️ Cancelar Orden en Alpaca", disabled=not conf_canc, key="btn_cancelar_ord"):
+                try:
+                    broker.cancelar_orden(opciones_cancelar[ord_sel_label])
+                    st.success("✅ Orden cancelada correctamente en Alpaca Paper.")
+                    st.rerun()
+                except Exception as err_del:
+                    st.error(f"❌ No fue posible cancelar la orden: {err_del}")
+    else:
+        st.caption("Sin órdenes pendientes en cola.")
+
+# ==============================================================================
+# PESTAÑA 4: BITÁCORA DE TRADES Y CURVA DE CAPITAL
+# ==============================================================================
+with tab_bitacora:
+    col_b1, col_b2 = st.columns([1.4, 2.6])
+    with col_b1:
+        periodo_eq = st.selectbox(
+            "Ventana Curva de Capital:",
+            options=["1M", "3M", "6M", "1A"],
+            index=0,
+            key="sel_periodo_eq",
+        )
+    with col_b2:
+        st.caption("Sincronizado directamente desde el historial real de ejecuciones y portafolio de tu cuenta Paper.")
+
+    # 1. Curva de capital y Drawdown
+    try:
+        hist_eq = broker.obtener_historial_equity(period=periodo_eq, timeframe="1D")
+        df_eq = procesar_curva_equity(hist_eq)
+    except Exception as err_eq:
+        df_eq = pd.DataFrame()
+        st.warning(f"⚠️ No se pudo cargar el historial de capital en este momento: {err_eq}")
+
+    if not df_eq.empty and len(df_eq) >= 2:
+        max_dd = float(df_eq["Drawdown (%)"].min())
+        eq_ini = float(df_eq["Equity ($)"].iloc[0])
+        eq_fin = float(df_eq["Equity ($)"].iloc[-1])
+        ret_tot_pct = ((eq_fin - eq_ini) / eq_ini) * 100.0 if eq_ini > 0 else 0.0
+
+        e1, e2, e3 = st.columns(3)
+        e1.metric("Capital Inicial (ventana)", f"${eq_ini:,.2f}")
+        e2.metric("Retorno Acumulado", f"{ret_tot_pct:+.2f}%", delta=f"${eq_fin - eq_ini:+,.2f}")
+        e3.metric("Caída Máx. (Max Drawdown)", f"{max_dd:.2f}%")
+
+        st.plotly_chart(construir_grafico_equity(df_eq), use_container_width=True)
+    else:
+        st.info("📈 La curva de capital diaria aparecerá automáticamente en cuanto la cuenta acumule al menos 2 sesiones con historial.")
+
+    st.divider()
+
+    # 2. Bitácora FIFO de operaciones cerradas
+    st.markdown("#### 📒 Diario de Operaciones Cerradas (FIFO)")
+    try:
+        ordenes_cerradas = broker.obtener_ordenes_cerradas(limit=100)
+        df_trades = construir_bitacora_trades(ordenes_cerradas, mapa_sectores=mapa_sectores)
+        kpis = calcular_metricas_bitacora(df_trades)
+    except Exception as err_bt:
+        df_trades = pd.DataFrame()
+        kpis = calcular_metricas_bitacora(df_trades)
+        st.warning(f"⚠️ No se pudo leer el historial de órdenes cerradas: {err_bt}")
+
+    if df_trades.empty:
+        st.info(
+            "Sin operaciones cerradas aún. Cuando una orden Bracket complete su ciclo "
+            "(por Take Profit, Stop Loss o cierre manual), aparecerá registrada automáticamente aquí "
+            "con su Win Rate, Profit Factor y exportación a CSV."
+        )
+    else:
+        k1, k2, k3, k4, k5 = st.columns(5)
+        k1.metric("Operaciones Cerradas", f"{kpis['total_trades']}")
+        k2.metric("Win Rate", f"{kpis['win_rate_pct']:.1f}%")
+        k3.metric("Profit Factor", f"{kpis['profit_factor']:.2f}")
+        k4.metric("PnL Neto Realizado", f"${kpis['pnl_neto_usd']:+,.2f}")
+        k5.metric("Expectativa / Trade", f"${kpis['expectativa_usd']:+,.2f}")
+
+        st.caption(
+            f"Ganadoras: `{kpis['ganadoras']}` (prom. `+$ {kpis['ganancia_prom_usd']:,.2f}`) · "
+            f"Perdedoras: `{kpis['perdedoras']}` (prom. `${kpis['perdida_prom_usd']:,.2f}`) · "
+            f"Duración promedio: `{kpis['dias_prom']:.1f}` días."
+        )
+
+        st.dataframe(
+            df_trades,
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Entrada ($)": st.column_config.NumberColumn(format="$%.2f"),
+                "Salida ($)": st.column_config.NumberColumn(format="$%.2f"),
+                "PnL ($)": st.column_config.NumberColumn(format="$%.2f"),
+                "Retorno (%)": st.column_config.NumberColumn(format="%.2f%%"),
+            },
+        )
+
+        csv_bytes = df_trades.to_csv(index=False).encode("utf-8")
+        st.download_button(
+            label="📥 Descargar Bitácora en CSV",
+            data=csv_bytes,
+            file_name="inversync_bitacora_swing.csv",
+            mime="text/csv",
+        )
