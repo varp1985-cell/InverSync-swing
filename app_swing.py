@@ -1,11 +1,11 @@
 import hmac
-import math
 import os
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 from engine.alpaca_broker import AlpacaPaperBroker
+from engine.risk_budget import evaluar_orden_swing
 from engine.signals_1d import calcular_indicadores_1d, escanear_swingfolio
 from engine.swingfolio import (
     calcular_liquidez_20d,
@@ -13,6 +13,7 @@ from engine.swingfolio import (
     obtener_mapa_sectores,
     obtener_tickers_base,
 )
+from engine.timemachine import ejecutar_time_machine_1d
 
 st.set_page_config(page_title="InverSync Swing Trading", page_icon="🎯", layout="wide")
 
@@ -56,13 +57,18 @@ def cargar_datos_swingfolio(tickers: Tuple[str, ...]) -> Tuple[Dict[str, pd.Data
     return descargar_velas_1d(list(tickers), periodo="2y")
 
 
-def construir_grafico_1d(ticker: str, df_1d: pd.DataFrame, stop_sug: float, tp_3r: float) -> go.Figure:
+def construir_grafico_1d(
+    ticker: str,
+    df_1d: pd.DataFrame,
+    stop_sug: float,
+    tp_3r: float,
+    entry_ref: Optional[float] = None,
+) -> go.Figure:
     """Genera el gráfico diario (últimas 120 velas) con EMA 8/21/50, Canal Z-Score y niveles 1:3."""
     df_ind = calcular_indicadores_1d(df_1d).tail(120)
 
     fig = go.Figure()
 
-    # Velas japonesas 1D
     fig.add_trace(
         go.Candlestick(
             x=df_ind.index,
@@ -75,8 +81,6 @@ def construir_grafico_1d(ticker: str, df_1d: pd.DataFrame, stop_sug: float, tp_3
             decreasing_line_color="#ef5350",
         )
     )
-
-    # Medias Móviles Exponenciales (Modo A)
     fig.add_trace(
         go.Scatter(
             x=df_ind.index,
@@ -104,8 +108,6 @@ def construir_grafico_1d(ticker: str, df_1d: pd.DataFrame, stop_sug: float, tp_3
             line=dict(color="#ab47bc", width=1.8),
         )
     )
-
-    # Canal de Regresión Estadística (Modo B)
     fig.add_trace(
         go.Scatter(
             x=df_ind.index,
@@ -125,31 +127,139 @@ def construir_grafico_1d(ticker: str, df_1d: pd.DataFrame, stop_sug: float, tp_3
         )
     )
 
-    # Niveles de salida planeados (Stop Loss y Objetivo 1:3)
+    if entry_ref is not None and entry_ref > 0:
+        fig.add_hline(
+            y=entry_ref,
+            line_dash="dot",
+            line_color="#42a5f5",
+            annotation_text=f"Entrada: ${entry_ref:,.2f}",
+            annotation_position="top left",
+        )
+
     fig.add_hline(
         y=stop_sug,
         line_dash="dash",
         line_color="#ff5252",
-        annotation_text=f"Stop Sugerido: ${stop_sug:,.2f}",
+        annotation_text=f"Stop Loss: ${stop_sug:,.2f}",
         annotation_position="bottom right",
     )
     fig.add_hline(
         y=tp_3r,
         line_dash="dash",
         line_color="#00e676",
-        annotation_text=f"Objetivo 1:3: ${tp_3r:,.2f}",
+        annotation_text=f"Objetivo: ${tp_3r:,.2f}",
         annotation_position="top right",
     )
 
     fig.update_layout(
-        title=f"{ticker} — Gráfico Diario (1D) · EMA 8/21/50 + Canal de Regresión",
-        height=520,
+        title=dict(
+            text=f"{ticker} — Gráfico Diario (1D) · EMA 8/21/50 + Canal de Regresión",
+            x=0.01,
+            xanchor="left",
+            y=0.97,
+        ),
+        height=540,
         template="plotly_dark",
         xaxis_rangeslider_visible=False,
         xaxis=dict(rangebreaks=[dict(bounds=["sat", "mon"])]),
         yaxis_title="Precio (USD)",
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-        margin=dict(l=15, r=15, t=60, b=20),
+        legend=dict(
+            orientation="h",
+            yanchor="top",
+            y=-0.14,
+            xanchor="center",
+            x=0.5,
+        ),
+        margin=dict(l=15, r=15, t=55, b=70),
+    )
+    return fig
+
+
+def construir_grafico_timemachine(
+    ticker: str,
+    tm_res: Dict[str, Any],
+    entry_price: float,
+    stop_price: float,
+    tp_price: float,
+) -> go.Figure:
+    """Grafica el abanico de percentiles (P10, P50, P90) de las 10,000 simulaciones Monte Carlo."""
+    curvas = tm_res["curvas"]
+    dias = curvas["dias"]
+
+    fig = go.Figure()
+
+    fig.add_trace(
+        go.Scatter(
+            x=dias,
+            y=curvas["p90"],
+            mode="lines",
+            name="Escenario Optimista (P90)",
+            line=dict(color="#66bb6a", width=1.6),
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=dias,
+            y=curvas["p10"],
+            mode="lines",
+            name="Escenario Pesimista (P10)",
+            line=dict(color="#ef5350", width=1.6),
+            fill="tonexty",
+            fillcolor="rgba(66, 165, 245, 0.12)",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=dias,
+            y=curvas["p50"],
+            mode="lines+markers",
+            name="Trayectoria Mediana (P50)",
+            line=dict(color="#29b6f6", width=2.4),
+            marker=dict(size=4),
+        )
+    )
+
+    fig.add_hline(
+        y=tp_price,
+        line_dash="dash",
+        line_color="#00e676",
+        annotation_text=f"TP: ${tp_price:,.2f}",
+        annotation_position="top right",
+    )
+    fig.add_hline(
+        y=entry_price,
+        line_dash="dot",
+        line_color="#b0bec5",
+        annotation_text=f"Entrada: ${entry_price:,.2f}",
+        annotation_position="top left",
+    )
+    fig.add_hline(
+        y=stop_price,
+        line_dash="dash",
+        line_color="#ff5252",
+        annotation_text=f"Stop: ${stop_price:,.2f}",
+        annotation_position="bottom right",
+    )
+
+    fig.update_layout(
+        title=dict(
+            text=f"{ticker} — Abanico Time Machine ({tm_res['n_sims']:,} simulaciones a {tm_res['horizonte_dias']} días)",
+            x=0.01,
+            xanchor="left",
+            y=0.97,
+        ),
+        height=390,
+        template="plotly_dark",
+        xaxis_title="Sesiones Hábiles desde Entrada",
+        yaxis_title="Precio Simulado (USD)",
+        legend=dict(
+            orientation="h",
+            yanchor="top",
+            y=-0.20,
+            xanchor="center",
+            x=0.5,
+        ),
+        margin=dict(l=15, r=15, t=55, b=75),
     )
     return fig
 
@@ -171,12 +281,14 @@ except Exception:
     pass
 
 with st.sidebar:
-    st.markdown("### ⚙️ Configuración de Riesgo")
+    st.markdown("### ⚙️ Parámetros de Riesgo")
     riesgo_pct = st.select_slider(
         "Riesgo por Operación (%):",
         options=[0.25, 0.30, 0.50, 1.00],
         value=0.30,
     )
+    max_posiciones = st.slider("Máx. Posiciones Simultáneas:", min_value=2, max_value=10, value=6)
+    max_por_sector = st.slider("Máx. Activos por Sector:", min_value=1, max_value=3, value=2)
     st.divider()
     st.caption("🔐 Credenciales Alpaca protegidas en Secrets.")
     if st.button("🔒 Cerrar Sesión", use_container_width=True):
@@ -191,14 +303,17 @@ try:
     broker = AlpacaPaperBroker(api_key=api_k, secret_key=sec_k, paper_only=True)
     cuenta = broker.obtener_cuenta()
     reloj = broker.obtener_reloj_mercado()
+    posiciones_activas = broker.obtener_posiciones()
+    ordenes_abiertas = broker.obtener_ordenes_abiertas()
 except Exception as err:
     st.error(f"❌ No fue posible conectar con Alpaca Paper API: {err}")
     st.stop()
 
+mercado_abierto = bool(reloj.get("is_open", False))
 riesgo_usd = round(cuenta["equity"] * (riesgo_pct / 100.0), 2)
 estado_mkt = (
     "🟢 Mercado Abierto (NY)"
-    if reloj.get("is_open")
+    if mercado_abierto
     else "🌙 Mercado Cerrado (Ideal Revisión 1D)"
 )
 st.success(f"✅ Conectado a Cuenta Paper `#{cuenta['id']}` ({cuenta['status']}) — {estado_mkt}")
@@ -211,14 +326,30 @@ c4.metric("Poder de Compra", f"${cuenta['buying_power']:,.2f}")
 
 st.divider()
 
-tab_radar, tab_cuenta = st.tabs(
-    ["📡 Radar Swingfolio 30 (1D)", "💼 Cuenta Paper y Posiciones (Alpaca)"]
+# Precargar el escaneo del Swingfolio 30 si aún no existe en sesión
+tickers_base = tuple(obtener_tickers_base())
+mapa_sectores = obtener_mapa_sectores()
+
+if "df_radar" not in st.session_state:
+    with st.spinner("Descargando 2 años de velas diarias (1D) y evaluando el Swingfolio 30..."):
+        datos_init, fallidos_init = cargar_datos_swingfolio(tickers_base)
+        st.session_state["datos_1d"] = datos_init
+        st.session_state["df_radar"] = escanear_swingfolio(datos_init, mapa_sectores)
+        st.session_state["fallidos_1d"] = fallidos_init
+
+df_radar: pd.DataFrame = st.session_state.get("df_radar", pd.DataFrame())
+datos_1d: Dict[str, pd.DataFrame] = st.session_state.get("datos_1d", {})
+fallidos: List[str] = st.session_state.get("fallidos_1d", [])
+
+tab_radar, tab_boleta, tab_cuenta = st.tabs(
+    [
+        "📡 1. Radar Swingfolio 30 (1D)",
+        "🧪 2. Time Machine y Boleta (PASS/BLOCK)",
+        "💼 3. Cuenta Paper y Órdenes (Alpaca)",
+    ]
 )
 
 with tab_radar:
-    tickers_base = tuple(obtener_tickers_base())
-    mapa_sectores = obtener_mapa_sectores()
-
     col_btn1, col_btn2, col_flt = st.columns([1.4, 1.0, 1.6])
     with col_btn1:
         ejecutar_scan = st.button(
@@ -245,19 +376,17 @@ with tab_radar:
         st.session_state.pop("datos_1d", None)
         st.session_state.pop("df_radar", None)
         st.session_state.pop("fallidos_1d", None)
+        st.session_state.pop("tm_cache", None)
         st.rerun()
 
-    if ejecutar_scan or "df_radar" not in st.session_state:
-        with st.spinner("Descargando 2 años de velas diarias (1D) y evaluando los 30 jugadores..."):
+    if ejecutar_scan:
+        with st.spinner("Actualizando velas diarias (1D) y evaluando los 30 jugadores..."):
             datos_1d, fallidos = cargar_datos_swingfolio(tickers_base)
             df_radar = escanear_swingfolio(datos_1d, mapa_sectores)
             st.session_state["datos_1d"] = datos_1d
             st.session_state["df_radar"] = df_radar
             st.session_state["fallidos_1d"] = fallidos
-
-    df_radar: pd.DataFrame = st.session_state.get("df_radar", pd.DataFrame())
-    datos_1d: Dict[str, pd.DataFrame] = st.session_state.get("datos_1d", {})
-    fallidos: List[str] = st.session_state.get("fallidos_1d", [])
+            st.rerun()
 
     if df_radar.empty:
         st.warning("⚠️ No se pudieron obtener velas diarias en este momento. Intenta refrescar en unos segundos.")
@@ -276,7 +405,6 @@ with tab_radar:
         m3.metric("🎯 En Zona Verde", f"{n_verde}")
         m4.metric("📅 Último Cierre 1D", fecha_ultima)
 
-        # Aplicar filtro visual
         if filtro_vista == "Solo Gatillos y En Preparación":
             df_mostrar = df_radar[df_radar["Prioridad"] <= 4]
         elif filtro_vista == "Solo Gatillos Confirmados (🟢)":
@@ -317,14 +445,19 @@ with tab_radar:
         )
 
         st.divider()
-        st.markdown("### 🔎 Inspector Técnico 1D y Cálculo Preliminar (Regla 0.30%)")
+        st.markdown("### 🔎 Inspector Visual 1D")
 
         opciones_tk = df_radar["Ticker"].tolist()
+        if "ticker_activo" not in st.session_state or st.session_state["ticker_activo"] not in opciones_tk:
+            st.session_state["ticker_activo"] = opciones_tk[0]
+
         tk_sel = st.selectbox(
-            "Selecciona un activo del Swingfolio para auditar su gráfico diario:",
+            "Selecciona un activo para auditar su gráfico diario (se sincroniza con la Pestaña 2):",
             options=opciones_tk,
-            index=0,
+            index=opciones_tk.index(st.session_state["ticker_activo"]),
+            key="sel_tk_radar",
         )
+        st.session_state["ticker_activo"] = tk_sel
 
         fila_sel = df_radar[df_radar["Ticker"] == tk_sel].iloc[0]
         df_tk_sel = datos_1d[tk_sel]
@@ -337,71 +470,280 @@ with tab_radar:
                 df_1d=df_tk_sel,
                 stop_sug=float(fila_sel["Stop Sugerido ($)"]),
                 tp_3r=float(fila_sel["Objetivo 1:3 ($)"]),
+                entry_ref=float(fila_sel["Cierre ($)"]),
             )
             st.plotly_chart(fig, use_container_width=True)
 
         with col_card:
-            cierre_sel = float(fila_sel["Cierre ($)"])
-            stop_sel = float(fila_sel["Stop Sugerido ($)"])
-            tp_sel = float(fila_sel["Objetivo 1:3 ($)"])
-            riesgo_acc = max(0.01, round(cierre_sel - stop_sel, 2))
-
-            qty_por_riesgo = math.floor(riesgo_usd / riesgo_acc)
-            qty_por_efectivo = math.floor(cuenta["cash"] / cierre_sel) if cierre_sel > 0 else 0
-            qty_entera = min(qty_por_riesgo, qty_por_efectivo)
-
-            inversion_est = round(qty_entera * cierre_sel, 2)
-            perdida_est = round(qty_entera * riesgo_acc, 2)
-            ganancia_est = round(qty_entera * (tp_sel - cierre_sel), 2)
-
             st.markdown(f"#### {tk_sel} · {fila_sel['Sector']}")
             st.info(f"**Estado:** {fila_sel['Estado']}")
             st.write(f"**Modo A (Tendencia):** {fila_sel['Modo A (EMAs)']}")
             st.write(f"**Modo B (Regresión):** {fila_sel['Modo B (Regresión)']}")
             st.write(f"**RSI (14):** `{fila_sel['RSI 14']}` · **Z-Score:** `{fila_sel['Z-Score']}`")
-            st.write(f"**ATR (14):** `${fila_sel['ATR 14 ($)']:.2f}` · **Vol. 20d:** `${liq['volumen_usd_20d'] / 1e6:,.1f}M/día`")
+            st.write(f"**ATR (14):** `${fila_sel['ATR 14 ($)']:.2f}`")
+            st.write(f"**Vol. Prom. 20d:** `${liq['volumen_usd_20d'] / 1e6:,.1f}M/día`")
+            st.write(f"**Stop Sugerido:** `${fila_sel['Stop Sugerido ($)']:,.2f}` (`-{fila_sel['Dist. Stop (%)']:.2f}%`)")
+            st.write(f"**Objetivo 1:3:** `${fila_sel['Objetivo 1:3 ($)']:,.2f}`")
+            st.caption("👉 Pasa a la pestaña **🧪 2. Time Machine y Boleta** para simular 10,000 escenarios y auditar el envío.")
 
+with tab_boleta:
+    if df_radar.empty:
+        st.warning("⚠️ Escanea primero el Swingfolio 30 en la Pestaña 1.")
+    else:
+        opciones_tk = df_radar["Ticker"].tolist()
+        tk_default = st.session_state.get("ticker_activo", opciones_tk[0])
+        if tk_default not in opciones_tk:
+            tk_default = opciones_tk[0]
+
+        col_sel, col_modo, col_hor = st.columns([1.4, 1.3, 1.3])
+        with col_sel:
+            tk_boleta = st.selectbox(
+                "Activo a auditar:",
+                options=opciones_tk,
+                index=opciones_tk.index(tk_default),
+                key="sel_tk_boleta",
+            )
+            st.session_state["ticker_activo"] = tk_boleta
+
+        fila_b = df_radar[df_radar["Ticker"] == tk_boleta].iloc[0]
+        df_b = datos_1d[tk_boleta]
+
+        # Sugerir el modo de backtest acorde al gatillo activo del ticker
+        estado_b = str(fila_b["Estado"])
+        idx_modo_def = 0
+        if "EMA" in estado_b:
+            idx_modo_def = 1
+        elif "FIN CICLO" in estado_b:
+            idx_modo_def = 2
+
+        with col_modo:
+            modo_tm = st.selectbox(
+                "Regla para Backtest 2 Años:",
+                options=["AMBOS", "EMA", "ZONA_ROJA"],
+                index=idx_modo_def,
+                key=f"modo_tm_{tk_boleta}",
+            )
+        with col_hor:
+            horizonte_tm = st.slider(
+                "Horizonte Swing (días hábiles):",
+                min_value=10,
+                max_value=30,
+                value=20,
+                step=5,
+                key=f"hor_tm_{tk_boleta}",
+            )
+
+        st.markdown("#### 1️⃣ Niveles de la Operación (Editable antes de simular)")
+        p1, p2, p3, p4 = st.columns([1.0, 1.0, 1.0, 1.2])
+        with p1:
+            entry_in = st.number_input(
+                "Precio de Entrada ($):",
+                min_value=0.05,
+                value=float(fila_b["Cierre ($)"]),
+                step=0.10,
+                format="%.2f",
+                key=f"entry_{tk_boleta}",
+            )
+        with p2:
+            stop_in = st.number_input(
+                "Stop Loss ($):",
+                min_value=0.01,
+                value=float(fila_b["Stop Sugerido ($)"]),
+                step=0.10,
+                format="%.2f",
+                key=f"stop_{tk_boleta}",
+            )
+        with p3:
+            tp_default = round(entry_in + 3.0 * max(0.01, entry_in - stop_in), 2)
+            tp_in = st.number_input(
+                "Take Profit ($):",
+                min_value=0.05,
+                value=float(fila_b["Objetivo 1:3 ($)"]),
+                step=0.10,
+                format="%.2f",
+                key=f"tp_{tk_boleta}",
+                help=f"Referencia exacta 1:3 con tus niveles actuales: ${tp_default:,.2f}",
+            )
+        with p4:
+            tipo_orden = st.radio(
+                "Tipo de Orden de Entrada:",
+                options=["Limit (Precio exacto)", "Market (Apertura/Vivo)"],
+                index=0 if not mercado_abierto else 1,
+                key=f"tipo_ord_{tk_boleta}",
+            )
+
+        # Clave de huella para asegurar que la simulación corresponda exactamente a estos niveles
+        huella_tm = (
+            tk_boleta,
+            round(entry_in, 2),
+            round(stop_in, 2),
+            round(tp_in, 2),
+            int(horizonte_tm),
+            str(modo_tm),
+        )
+        tm_cache: Dict[Any, Dict[str, Any]] = st.session_state.get("tm_cache", {})
+
+        col_run, col_hint = st.columns([1.3, 2.7])
+        with col_run:
+            correr_tm = st.button(
+                "⏳ Ejecutar Time Machine (10,000 sims)",
+                type="primary",
+                use_container_width=True,
+            )
+        with col_hint:
+            st.caption(
+                f"Estado Radar: **{fila_b['Estado']}** · Sector: **{fila_b['Sector']}** · "
+                f"Ratio actual: **{round((tp_in - entry_in) / max(0.01, entry_in - stop_in), 2):.2f}R**"
+            )
+
+        if correr_tm:
+            try:
+                with st.spinner(f"Simulando 10,000 trayectorias de {horizonte_tm} días para {tk_boleta}..."):
+                    res_tm = ejecutar_time_machine_1d(
+                        df_1d=df_b,
+                        entry_price=entry_in,
+                        stop_price=stop_in,
+                        tp_price=tp_in,
+                        modo_senial=modo_tm,
+                        horizonte_dias=horizonte_tm,
+                        n_sims=10000,
+                    )
+                tm_cache[huella_tm] = res_tm
+                st.session_state["tm_cache"] = tm_cache
+            except Exception as err_tm:
+                st.error(f"❌ Error en Time Machine: {err_tm}")
+
+        tm_actual = tm_cache.get(huella_tm)
+
+        if tm_actual is not None:
             st.divider()
-            st.markdown("**📐 Vista Previa Bracket GTC (1:3)**")
-            st.write(f"- **Entrada ref.:** `${cierre_sel:,.2f}`")
-            st.write(f"- **Stop Loss:** `${stop_sel:,.2f}` (`-{fila_sel['Dist. Stop (%)']:.2f}%`)")
-            st.write(f"- **Take Profit (3R):** `${tp_sel:,.2f}`")
-            st.write(f"- **Riesgo/Acción:** `${riesgo_acc:,.2f}`")
+            st.markdown(f"#### 2️⃣ Resultado Time Machine — {tm_actual['veredicto']}")
 
-            if qty_entera >= 1:
-                st.success(
-                    f"**Tamaño Sugerido:** `{qty_entera}` acciones enteras\n\n"
-                    f"- Inversión aprox.: `${inversion_est:,.2f}`\n"
-                    f"- Pérdida planeada: `-${perdida_est:,.2f}`\n"
-                    f"- Beneficio 1:3: `+${ganancia_est:,.2f}`"
-                )
+            t1, t2, t3, t4, t5 = st.columns(5)
+            t1.metric("🎯 Llegó a Objetivo", f"{tm_actual['pct_objetivo']:.1f}%")
+            t2.metric("🛑 Tocó Stop Loss", f"{tm_actual['pct_stop']:.1f}%")
+            t3.metric("⏳ Sin Resolver", f"{tm_actual['pct_abierto']:.1f}%")
+            t4.metric("⚖️ Esperanza (R)", f"{tm_actual['esperanza_r']:+.3f}R")
+            t5.metric("🏆 Win Rate Resueltas", f"{tm_actual['win_rate_resueltas_pct']:.1f}%")
+
+            bt = tm_actual["backtest_real"]
+            st.caption(
+                f"**Backtest real (últimos 2 años, modo `{modo_tm}`):** "
+                f"`{bt['total']}` señales detectadas · `{bt['objetivo']}` Objetivo · "
+                f"`{bt['stop']}` Stop · `{bt['sin_resolver']}` sin resolver al día {horizonte_tm} · "
+                f"Esperanza histórica: **`{bt['esperanza_r']:+.3f}R`**."
+            )
+
+            fig_tm = construir_grafico_timemachine(
+                ticker=tk_boleta,
+                tm_res=tm_actual,
+                entry_price=entry_in,
+                stop_price=stop_in,
+                tp_price=tp_in,
+            )
+            st.plotly_chart(fig_tm, use_container_width=True)
+
+        # Evaluación automática de las 9 reglas de riesgo (PASS / BLOCK)
+        st.divider()
+        eval_riesgo = evaluar_orden_swing(
+            ticker=tk_boleta,
+            sector=str(fila_b["Sector"]),
+            entry_price=entry_in,
+            stop_price=stop_in,
+            tp_price=tp_in,
+            cuenta=cuenta,
+            posiciones_abiertas=posiciones_activas,
+            ordenes_abiertas=ordenes_abiertas,
+            mapa_sectores=mapa_sectores,
+            riesgo_pct=riesgo_pct,
+            tm_resultado=tm_actual,
+            df_1d=df_b,
+            mercado_abierto=mercado_abierto,
+            max_posiciones=max_posiciones,
+            max_por_sector=max_por_sector,
+        )
+
+        st.markdown(f"#### 3️⃣ Auditoría de Riesgo y Boleta 0.30% — {eval_riesgo['veredicto']}")
+
+        col_aud, col_bol = st.columns([1.6, 1.1])
+        with col_aud:
+            df_checks = pd.DataFrame(eval_riesgo["checks"])
+            st.dataframe(df_checks, use_container_width=True, hide_index=True)
+
+        with col_bol:
+            bol = eval_riesgo["boleta"]
+            st.markdown("**🧾 Resumen de Orden Bracket GTC**")
+            st.write(f"- **Activo:** `{bol['ticker']}` ({bol['sector']})")
+            st.write(f"- **Cantidad:** `{bol['qty_entera']}` acciones enteras")
+            st.write(f"- **Tipo:** `{tipo_orden}`")
+            st.write(f"- **Entrada ref.:** `${bol['entry_price']:,.2f}`")
+            st.write(f"- **Stop Loss:** `${bol['stop_price']:,.2f}` (`-{bol['dist_stop_pct']:.2f}%`)")
+            st.write(f"- **Take Profit:** `${bol['tp_price']:,.2f}` (`{bol['ratio_r']:.2f}R`)")
+            st.write(f"- **Inversión aprox.:** `${bol['inversion_usd']:,.2f}` ({bol['peso_cuenta_pct']:.1f}% cuenta)")
+            st.write(f"- **Pérdida planeada:** `-${bol['perdida_planeada_usd']:,.2f}` ({bol['riesgo_real_pct']:.2f}%)")
+            st.write(f"- **Objetivo estimado:** `+${bol['ganancia_objetivo_usd']:,.2f}`")
+
+            if not eval_riesgo["aprobada"]:
+                st.error("🛑 **Envío bloqueado** hasta resolver las reglas marcadas en rojo.")
             else:
-                st.warning(
-                    f"Con un tope de `${riesgo_usd:,.2f}` y riesgo de `${riesgo_acc:,.2f}`/acción "
-                    "no alcanza para 1 acción entera sin exceder tu regla de riesgo."
+                if eval_riesgo["alertas"]:
+                    st.warning("⚠️ Aprobada con alertas preventivas. Revisa las filas en amarillo antes de confirmar.")
+
+                confirmado = st.checkbox(
+                    f"Confirmo enviar orden Bracket GTC en cuenta Paper (#{cuenta['id']}) por {bol['qty_entera']} acc. de {bol['ticker']}.",
+                    key=f"chk_confirm_{tk_boleta}",
                 )
-            st.caption("⏭️ En Fase 3 añadiremos aquí la **Time Machine (10,000 simulaciones)**, el sello `PASS/BLOCK` y el envío a Alpaca Paper.")
+                enviar_btn = st.button(
+                    "🚀 Enviar Orden Bracket GTC a Alpaca Paper",
+                    type="primary",
+                    disabled=not confirmado,
+                    use_container_width=True,
+                )
+
+                if enviar_btn and confirmado:
+                    try:
+                        limit_px = bol["entry_price"] if tipo_orden.startswith("Limit") else None
+                        resp_orden = broker.enviar_orden_bracket_gtc(
+                            symbol=bol["ticker"],
+                            qty_entera=bol["qty_entera"],
+                            stop_price=bol["stop_price"],
+                            take_profit_price=bol["tp_price"],
+                            limit_entry_price=limit_px,
+                        )
+                        st.success(
+                            f"✅ Orden Bracket GTC aceptada por Alpaca Paper "
+                            f"(ID: `{resp_orden.get('id', 'N/A')}` · Estado: `{resp_orden.get('status', 'N/A')}`)."
+                        )
+                    except Exception as err_ord:
+                        st.error(f"❌ Alpaca rechazó la orden: {err_ord}")
 
 with tab_cuenta:
+    if st.button("🔄 Actualizar Posiciones y Órdenes de Alpaca"):
+        st.rerun()
+
     col_p, col_o = st.columns(2)
     with col_p:
         st.markdown("#### 📂 Posiciones Activas en Alpaca")
-        pos = broker.obtener_posiciones()
-        if pos:
-            df_pos = pd.DataFrame(pos)[
-                ["symbol", "qty", "avg_entry_price", "current_price", "unrealized_pl"]
+        if posiciones_activas:
+            df_pos = pd.DataFrame(posiciones_activas)
+            cols_pos = [
+                c
+                for c in ["symbol", "qty", "avg_entry_price", "current_price", "unrealized_pl", "unrealized_plpc"]
+                if c in df_pos.columns
             ]
-            st.dataframe(df_pos, use_container_width=True, hide_index=True)
+            st.dataframe(df_pos[cols_pos], use_container_width=True, hide_index=True)
         else:
             st.caption("Sin posiciones abiertas en este momento.")
 
     with col_o:
         st.markdown("#### 🛡️ Órdenes Bracket / Abiertas")
-        ords = broker.obtener_ordenes_abiertas()
-        if ords:
-            df_ord = pd.DataFrame(ords)[
-                ["symbol", "side", "type", "qty", "order_class", "time_in_force", "status"]
+        if ordenes_abiertas:
+            df_ord = pd.DataFrame(ordenes_abiertas)
+            cols_ord = [
+                c
+                for c in ["symbol", "side", "type", "qty", "limit_price", "stop_price", "order_class", "time_in_force", "status"]
+                if c in df_ord.columns
             ]
-            st.dataframe(df_ord, use_container_width=True, hide_index=True)
+            st.dataframe(df_ord[cols_ord], use_container_width=True, hide_index=True)
         else:
             st.caption("Sin órdenes pendientes en cola.")
