@@ -1,0 +1,50 @@
+name: Monitor de Ordenes Alpaca Paper
+
+on:
+  schedule:
+    # Cada 15 minutos, lunes a viernes, entre 13:00 y 21:45 UTC (cubre sesión NY todo el año)
+    - cron: "*/15 13-21 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      enviar_correo_prueba:
+        description: "Enviar correo de prueba ahora (con resumen de cuenta y cola)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  vigilar-ordenes:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instalar dependencias
+        run: pip install requests
+
+      - name: Revisar ejecuciones en Alpaca y notificar por correo
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
+          EMAIL_APP_PASSWORD: ${{ secrets.EMAIL_APP_PASSWORD }}
+          EMAIL_RECEIVER: ${{ secrets.EMAIL_RECEIVER }}
+          MODO_PRUEBA: ${{ github.event.inputs.enviar_correo_prueba || 'false' }}
+        run: python scripts/notificador_alpaca.py
+
+      - name: Guardar registro de órdenes notificadas
+        run: |
+          git config user.name "InverSync Monitor"
+          git config user.email "actions@github.com"
+          if [ -n "$(git status --porcelain scripts/estado_notificaciones.json)" ]; then
+            git add scripts/estado_notificaciones.json
+            git commit -m "chore: registrar orden notificada"
+            git push
+          fi
