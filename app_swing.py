@@ -28,7 +28,6 @@ from ui.theme import (
     aplicar_layout_plotly_oscuro,
     aplicar_tema_institucional,
     badge_html,
-    render_barra_rr,
     render_cabecera_ejecutiva,
     render_pestana_metodologia,
 )
@@ -49,6 +48,16 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 aplicar_tema_institucional()
+
+
+def compactar_html(raw_html: str) -> str:
+    """Quita sangrías >=4 espacios y líneas vacías para evitar que Markdown muestre HTML crudo."""
+    return "\n".join(ln.strip() for ln in str(raw_html).splitlines() if ln.strip())
+
+
+def md_html(raw_html: str) -> None:
+    """Renderiza HTML en Streamlit sin sangrías que disparen bloques de código."""
+    st.markdown(compactar_html(raw_html), unsafe_allow_html=True)
 
 
 def limpiar_texto_institucional(texto: Any) -> str:
@@ -114,6 +123,40 @@ def clasificar_veredicto_html(veredicto_raw: str) -> str:
     else:
         variante = "pass"
     return badge_html(html.escape(limpio), variante)
+
+
+def ajustar_auditoria_orden(
+    eval_riesgo: Dict[str, Any],
+    es_orden_limit: bool,
+    mercado_abierto: bool,
+) -> Dict[str, Any]:
+    """Alinea etiquetas de TP1 (2.0R) y evita alertas innecesarias en mercado cerrado al usar Limit."""
+    checks_nuevos: List[Dict[str, Any]] = []
+    for chk in eval_riesgo.get("checks", []):
+        copia = dict(chk)
+        regla_txt = str(copia.get("Regla", ""))
+        detalle_txt = str(copia.get("Detalle", ""))
+
+        if "Ratio Riesgo/Beneficio" in regla_txt:
+            copia["Detalle"] = detalle_txt.replace("(meta estándar 1:3)", "(meta estándar TP1 2.0R / TP2 3.0R)")
+        elif "Horario de Mercado" in regla_txt and (not mercado_abierto) and es_orden_limit:
+            copia["Estado"] = "🟢 PASS"
+            copia["Detalle"] = "Mercado NY cerrado · Orden Limit GTC lista para apertura sin deslizamiento."
+
+        checks_nuevos.append(copia)
+
+    eval_riesgo["checks"] = checks_nuevos
+
+    if (not mercado_abierto) and es_orden_limit:
+        eval_riesgo["alertas"] = [
+            alerta
+            for alerta in eval_riesgo.get("alertas", [])
+            if "Mercado NY cerrado" not in str(alerta)
+        ]
+        if not eval_riesgo.get("bloqueos") and not eval_riesgo["alertas"]:
+            eval_riesgo["veredicto"] = "🟢 PASS"
+
+    return eval_riesgo
 
 
 def _aplicar_estilo_celda(styler: Any, func: Any, subset: List[str]) -> Any:
@@ -193,46 +236,89 @@ def estilizar_tabla_radar(df_vis: pd.DataFrame) -> Any:
 
 
 def render_tabla_auditoria_html(checks: List[Dict[str, Any]]) -> None:
-    """Renderiza la auditoría de riesgo en formato institucional con píldoras."""
-    filas_html = []
+    """Renderiza la auditoría de riesgo en formato institucional sin líneas vacías ni sangrías Markdown."""
+    filas_html: List[str] = []
     for chk in checks:
         regla = html.escape(limpiar_texto_institucional(chk.get("Regla", "")))
         detalle = html.escape(limpiar_texto_institucional(chk.get("Detalle", "")))
         etiqueta, variante = clasificar_estado_check(str(chk.get("Estado", "")))
         bg_row = (
-            "background: rgba(239, 68, 68, 0.06);"
+            "background:rgba(239,68,68,0.06);"
             if variante == "block"
-            else "background: rgba(245, 158, 11, 0.04);"
+            else "background:rgba(245,158,11,0.05);"
             if variante == "warn"
             else ""
         )
         filas_html.append(
-            f"""
-            <tr style="{bg_row} border-bottom: 1px solid #232836;">
-                <td style="padding: 10px 12px; font-weight: 600; color: #E6EDF3; width: 25%;">{regla}</td>
-                <td style="padding: 10px 10px; width: 14%;">{badge_html(etiqueta, variante)}</td>
-                <td style="padding: 10px 12px; color: #B6C0CE; font-size: 13px;">{detalle}</td>
-            </tr>
-            """
+            f'<tr style="{bg_row}border-bottom:1px solid #232836;">'
+            f'<td style="padding:10px 12px;font-weight:600;color:#E6EDF3;width:27%;">{regla}</td>'
+            f'<td style="padding:10px 10px;width:13%;">{badge_html(etiqueta, variante)}</td>'
+            f'<td style="padding:10px 12px;color:#B6C0CE;font-size:13px;">{detalle}</td>'
+            f'</tr>'
         )
 
-    tabla = f"""
-    <div style="background:#131823; border:1px solid #2A2E39; border-radius:10px; overflow:hidden;">
-        <table style="width:100%; border-collapse:collapse; font-size:13px;">
-            <thead>
-                <tr style="background:#1A202E; border-bottom:1px solid #2A2E39; text-align:left;">
-                    <th style="padding:10px 12px; color:#8B949E; font-size:11px; text-transform:uppercase; letter-spacing:0.06em;">Regla de Control</th>
-                    <th style="padding:10px 10px; color:#8B949E; font-size:11px; text-transform:uppercase; letter-spacing:0.06em;">Estado</th>
-                    <th style="padding:10px 12px; color:#8B949E; font-size:11px; text-transform:uppercase; letter-spacing:0.06em;">Diagnóstico</th>
-                </tr>
-            </thead>
-            <tbody>
-                {"".join(filas_html)}
-            </tbody>
-        </table>
+    tabla = (
+        '<div style="background:#131823;border:1px solid #2A2E39;border-radius:10px;overflow:hidden;">'
+        '<table style="width:100%;border-collapse:collapse;font-size:13px;">'
+        '<thead>'
+        '<tr style="background:#1A202E;border-bottom:1px solid #2A2E39;text-align:left;">'
+        '<th style="padding:10px 12px;color:#8B949E;font-size:11px;text-transform:uppercase;letter-spacing:0.06em;">Regla de Control</th>'
+        '<th style="padding:10px 10px;color:#8B949E;font-size:11px;text-transform:uppercase;letter-spacing:0.06em;">Estado</th>'
+        '<th style="padding:10px 12px;color:#8B949E;font-size:11px;text-transform:uppercase;letter-spacing:0.06em;">Diagnóstico</th>'
+        '</tr>'
+        '</thead>'
+        f'<tbody>{"".join(filas_html)}</tbody>'
+        '</table>'
+        '</div>'
+    )
+    md_html(tabla)
+
+
+def render_boleta_bracket_html(
+    bol: Dict[str, Any],
+    es_tp1: bool,
+    es_orden_limit: bool,
+    tp2_calc: float,
+    tp2_bol_usd: float,
+) -> None:
+    """Renderiza la tarjeta completa del Order Ticket en un único contenedor HTML unificado."""
+    ratio_r = max(0.0, float(bol["ratio_r"]))
+    pct_riesgo_bar = round((1.0 / (1.0 + max(0.2, ratio_r))) * 100.0, 1)
+    pct_benef_bar = round(100.0 - pct_riesgo_bar, 1)
+    etiqueta_meta = "TP1 2R" if es_tp1 else "TP2 3R"
+    tipo_badge = badge_html("BUY " + ("LIMIT" if es_orden_limit else "MARKET"), "info")
+
+    tarjeta = f"""
+    <div class="inv-ticket">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+            <div>
+                <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#8B949E;">Order Ticket · Bracket GTC ({etiqueta_meta})</div>
+                <div style="font-family:'JetBrains Mono',monospace;font-size:20px;font-weight:700;color:#E6EDF3;">{html.escape(str(bol['ticker']))} · {bol['qty_entera']} acc.</div>
+            </div>
+            {tipo_badge}
+        </div>
+        <div style="margin:10px 0 12px 0;">
+            <div style="display:flex;height:8px;border-radius:999px;overflow:hidden;background:#1E2433;">
+                <div style="width:{pct_riesgo_bar}%;background:linear-gradient(90deg,#EF4444,#F87171);"></div>
+                <div style="width:{pct_benef_bar}%;background:linear-gradient(90deg,#10B981,#34D399);"></div>
+            </div>
+            <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-top:6px;font-family:'JetBrains Mono',monospace;">
+                <span style="color:#FCA5A5;">SL ${bol['stop_price']:,.2f} (-${bol['perdida_planeada_usd']:,.2f})</span>
+                <span style="color:#94A3B8;">{bol['ratio_r']:.2f}R</span>
+                <span style="color:#6EE7B7;">TP ${bol['tp_price']:,.2f} (+${bol['ganancia_objetivo_usd']:,.2f})</span>
+            </div>
+        </div>
+        <div class="inv-ticket-row"><span class="inv-ticket-key">Sector</span><span class="inv-ticket-val">{html.escape(str(bol['sector']))}</span></div>
+        <div class="inv-ticket-row"><span class="inv-ticket-key">Entrada de referencia</span><span class="inv-ticket-val">${bol['entry_price']:,.2f}</span></div>
+        <div class="inv-ticket-row"><span class="inv-ticket-key">Stop Loss (-1R)</span><span class="inv-ticket-val" style="color:#FCA5A5;">${bol['stop_price']:,.2f} (-{bol['dist_stop_pct']:.2f}%)</span></div>
+        <div class="inv-ticket-row"><span class="inv-ticket-key">Take Profit (Alpaca)</span><span class="inv-ticket-val" style="color:#6EE7B7;font-weight:700;">${bol['tp_price']:,.2f} ({bol['ratio_r']:.2f}R)</span></div>
+        <div class="inv-ticket-row"><span class="inv-ticket-key">Ref. TP2 Extendido (+3R)</span><span class="inv-ticket-val" style="color:#38BDF8;">${tp2_calc:,.2f} (+${tp2_bol_usd:,.2f})</span></div>
+        <div class="inv-ticket-row"><span class="inv-ticket-key">Inversión estimada</span><span class="inv-ticket-val">${bol['inversion_usd']:,.2f} ({bol['peso_cuenta_pct']:.1f}%)</span></div>
+        <div class="inv-ticket-row"><span class="inv-ticket-key">Riesgo planeado (1R)</span><span class="inv-ticket-val" style="color:#FCA5A5;">-${bol['perdida_planeada_usd']:,.2f} ({bol['riesgo_real_pct']:.2f}%)</span></div>
+        <div class="inv-ticket-row"><span class="inv-ticket-key">Ganancia en Take Profit</span><span class="inv-ticket-val" style="color:#6EE7B7;font-weight:700;">+${bol['ganancia_objetivo_usd']:,.2f}</span></div>
     </div>
     """
-    st.markdown(tabla, unsafe_allow_html=True)
+    md_html(tarjeta)
 
 
 def render_termometro_progreso_html(
@@ -267,23 +353,23 @@ def render_termometro_progreso_html(
         sub_estado = f"Recorrido actual: {mult_r:+.2f}R ({avance_tp_pct:+.1f}% hacia el objetivo)"
 
     bloque = f"""
-    <div style="background:#101520; border:1px solid #252B3B; border-radius:10px; padding:12px 14px; margin:10px 0 12px 0;">
-        <div style="display:flex; justify-content:space-between; font-size:11px; color:#8B949E; margin-bottom:6px;">
-            <span style="color:#FCA5A5; font-weight:600;">SL ${stop_loss:,.2f} (-1R)</span>
+    <div style="background:#101520;border:1px solid #252B3B;border-radius:10px;padding:12px 14px;margin:10px 0 12px 0;">
+        <div style="display:flex;justify-content:space-between;font-size:11px;color:#8B949E;margin-bottom:6px;">
+            <span style="color:#FCA5A5;font-weight:600;">SL ${stop_loss:,.2f} (-1R)</span>
             <span style="color:#CBD5E1;">Entrada ${entrada:,.2f}</span>
-            <span style="color:#6EE7B7; font-weight:700;">TP1 ${take_profit:,.2f}</span>
+            <span style="color:#6EE7B7;font-weight:700;">TP1 ${take_profit:,.2f}</span>
         </div>
-        <div style="position:relative; height:10px; border-radius:999px; background:linear-gradient(90deg, rgba(239,68,68,0.35) 0%, rgba(148,163,184,0.22) {pos_entrada_pct:.1f}%, rgba(16,185,129,0.35) 100%);">
-            <div style="position:absolute; left:{pos_entrada_pct:.1f}%; top:-2px; bottom:-2px; width:2px; background:#94A3B8;"></div>
-            <div style="position:absolute; left:calc({pos_actual_pct:.1f}% - 7px); top:-3px; width:16px; height:16px; border-radius:50%; background:{color_dot}; border:2px solid #FFFFFF; box-shadow:0 0 8px {color_dot};"></div>
+        <div style="position:relative;height:10px;border-radius:999px;background:linear-gradient(90deg,rgba(239,68,68,0.35) 0%,rgba(148,163,184,0.22) {pos_entrada_pct:.1f}%,rgba(16,185,129,0.35) 100%);">
+            <div style="position:absolute;left:{pos_entrada_pct:.1f}%;top:-2px;bottom:-2px;width:2px;background:#94A3B8;"></div>
+            <div style="position:absolute;left:calc({pos_actual_pct:.1f}% - 7px);top:-3px;width:16px;height:16px;border-radius:50%;background:{color_dot};border:2px solid #FFFFFF;box-shadow:0 0 8px {color_dot};"></div>
         </div>
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; font-size:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;font-size:12px;">
             <span style="color:#B6C0CE;">{html.escape(sub_estado)}</span>
-            <span class="mono" style="color:{color_dot}; font-weight:700;">Actual ${precio_actual:,.2f}</span>
+            <span class="mono" style="color:{color_dot};font-weight:700;">Actual ${precio_actual:,.2f}</span>
         </div>
     </div>
     """
-    st.markdown(bloque, unsafe_allow_html=True)
+    md_html(bloque)
 
 
 def verificar_acceso() -> bool:
@@ -300,15 +386,14 @@ def verificar_acceso() -> bool:
 
     _, col_centro, _ = st.columns([1.1, 1.4, 1.1])
     with col_centro:
-        st.markdown(
+        md_html(
             """
             <div class="inv-card" style="margin-top: 3rem; text-align: center; padding: 28px 24px 18px 24px;">
                 <div class="inv-logo-mark" style="margin: 0 auto 12px auto;">⚡</div>
                 <div class="inv-title" style="font-size: 24px;">Inver<span>Sync</span> · Swing Engine</div>
                 <div class="inv-subtitle" style="margin-top: 6px;">Acceso Privado · Entorno Alpaca Paper Trading</div>
             </div>
-            """,
-            unsafe_allow_html=True,
+            """
         )
 
         if not clave_esperada:
@@ -737,7 +822,7 @@ except Exception:
     pass
 
 with st.sidebar:
-    st.markdown(
+    md_html(
         """
         <div style="display:flex; align-items:center; gap:10px; margin-bottom:12px;">
             <div class="inv-logo-mark" style="width:30px; height:30px; font-size:15px;">⚡</div>
@@ -746,8 +831,7 @@ with st.sidebar:
                 <div style="font-size:11px; color:#8B949E;">Control de Riesgo</div>
             </div>
         </div>
-        """,
-        unsafe_allow_html=True,
+        """
     )
     riesgo_pct = st.select_slider(
         "Riesgo por Operación (%)",
@@ -849,7 +933,7 @@ render_cabecera_ejecutiva(
 )
 
 # Cinta secundaria de liquidez y presupuesto operativo
-st.markdown(
+md_html(
     f"""
     <div class="inv-kpi-grid">
         <div class="inv-kpi-card">
@@ -873,8 +957,7 @@ st.markdown(
             <div class="inv-kpi-sub">Tope sectorial: máx. {max_por_sector} activos</div>
         </div>
     </div>
-    """,
-    unsafe_allow_html=True,
+    """
 )
 
 # Barra ejecutiva de Clima General del Mercado (S&P 500 - SPY)
@@ -882,7 +965,7 @@ reg_spy = evaluar_regimen_mercado(df_spy)
 if reg_spy.get("disponible"):
     var_spy = float(reg_spy["var_1d_pct"])
     c_var_spy = "#34D399" if var_spy >= 0 else "#F87171"
-    st.markdown(
+    md_html(
         f"""
         <div style="background:#121722; border:1px solid #252B3B; border-left:4px solid {reg_spy['color']}; border-radius:10px; padding:10px 16px; margin-bottom:14px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
             <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
@@ -892,8 +975,7 @@ if reg_spy.get("disponible"):
             </div>
             <div style="font-size:12.5px; color:#B6C0CE;">{html.escape(reg_spy['detalle'])}</div>
         </div>
-        """,
-        unsafe_allow_html=True,
+        """
     )
 
 tab_radar, tab_boleta, tab_cuenta, tab_bitacora, tab_metodologia = st.tabs(
@@ -975,7 +1057,7 @@ with tab_radar:
                     options=["Búsqueda Manual"] + sorted(set(mapa_sectores_base.values())),
                 )
             with cm3:
-                st.markdown("<div style='margin-top:27px;'></div>", unsafe_allow_html=True)
+                md_html("<div style='margin-top:27px;'></div>")
                 btn_calc_manual = st.form_submit_button(
                     "Calcular Niveles 1D",
                     type="primary",
@@ -1045,7 +1127,7 @@ with tab_radar:
                 else badge_html("NO DISPONIBLE EN ALPACA", "block")
             )
 
-            st.markdown(
+            md_html(
                 f"""
                 <div class="inv-ticket" style="margin-top:8px;">
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
@@ -1081,8 +1163,7 @@ with tab_radar:
                         </div>
                     </div>
                 </div>
-                """,
-                unsafe_allow_html=True,
+                """
             )
 
             cb_m1, cb_m2 = st.columns([2.2, 1.0])
@@ -1125,7 +1206,7 @@ with tab_radar:
                 color_var = "#34D399" if var_s >= 0 else "#F87171"
                 est_inst = formatear_estado_institucional(str(row_s["Estado"]), int(row_s["Prioridad"]))
                 with cols_spot[idx_s % n_cols_spot]:
-                    st.markdown(
+                    md_html(
                         f"""
                         <div class="inv-spotlight">
                             <div class="inv-spot-top">
@@ -1141,8 +1222,7 @@ with tab_radar:
                                 TP2 (3R): <span class="mono" style="color:#38BDF8;">${float(row_s['TP2 3R ($)']):,.2f}</span>
                             </div>
                         </div>
-                        """,
-                        unsafe_allow_html=True,
+                        """
                     )
                     if st.button(f"Auditar {tk_s} en Time Machine", key=f"spot_btn_{tk_s}", use_container_width=True):
                         st.session_state["ticker_activo"] = tk_s
@@ -1165,23 +1245,24 @@ with tab_radar:
         ]
         df_mostrar["Stop Loss ($)"] = df_mostrar["Stop Sugerido ($)"]
 
+        # Niveles operativos junto al Estado para lectura inmediata sin scroll horizontal
         cols_tabla = [
             "Ticker",
-            "Sector",
             "Estado",
-            "Lectura Táctica",
             "Cierre ($)",
+            "Stop Loss ($)",
+            "TP1 2R ($)",
+            "TP2 3R ($)",
+            "Dist. Stop (%)",
             "Var 1D (%)",
             "RSI 14",
             "Z-Score",
-            "Stop Loss ($)",
-            "Dist. Stop (%)",
-            "TP1 2R ($)",
-            "TP2 3R ($)",
+            "Lectura Táctica",
+            "Sector",
         ]
 
         st.markdown("##### Panel General · Semáforo Técnico 1D")
-        st.markdown(
+        md_html(
             """
             <div style="display:flex; flex-wrap:wrap; gap:14px; font-size:12px; color:#8B949E; margin-bottom:8px;">
                 <span><b style="color:#34D399;">● SEÑAL ACTIVA:</b> Gatillo confirmado al cierre</span>
@@ -1190,8 +1271,7 @@ with tab_radar:
                 <span><b style="color:#C084FC;">● ZONA EXTENDIDA:</b> Sobrecompra (+1.5σ, evitar FOMO)</span>
                 <span><b style="color:#6E7681;">● NEUTRO:</b> Bajo medias sin señal</span>
             </div>
-            """,
-            unsafe_allow_html=True,
+            """
         )
 
         df_tabla_vis = df_mostrar[cols_tabla].copy()
@@ -1200,16 +1280,18 @@ with tab_radar:
             use_container_width=True,
             hide_index=True,
             column_config={
+                "Ticker": st.column_config.TextColumn("Ticker", width="small"),
                 "Estado": st.column_config.TextColumn("Estado", width="medium"),
-                "Lectura Táctica": st.column_config.TextColumn("Diagnóstico Explicativo", width="large"),
                 "Cierre ($)": st.column_config.NumberColumn("Entrada Ref.", format="$%.2f"),
-                "Var 1D (%)": st.column_config.NumberColumn(format="%+.2f%%"),
-                "RSI 14": st.column_config.NumberColumn(format="%.1f"),
-                "Z-Score": st.column_config.NumberColumn(format="%+.2f"),
-                "Stop Loss ($)": st.column_config.NumberColumn(format="$%.2f"),
+                "Stop Loss ($)": st.column_config.NumberColumn("Stop Loss", format="$%.2f"),
+                "TP1 2R ($)": st.column_config.NumberColumn("TP1 (2R)", format="$%.2f"),
+                "TP2 3R ($)": st.column_config.NumberColumn("TP2 (3R)", format="$%.2f"),
                 "Dist. Stop (%)": st.column_config.NumberColumn("Riesgo %", format="-%.2f%%"),
-                "TP1 2R ($)": st.column_config.NumberColumn("TP1 (2R Alpaca)", format="$%.2f"),
-                "TP2 3R ($)": st.column_config.NumberColumn("TP2 (3R Ref.)", format="$%.2f"),
+                "Var 1D (%)": st.column_config.NumberColumn("Var 1D", format="%+.2f%%"),
+                "RSI 14": st.column_config.NumberColumn("RSI", format="%.1f"),
+                "Z-Score": st.column_config.NumberColumn("Z-Score", format="%+.2f"),
+                "Lectura Táctica": st.column_config.TextColumn("Diagnóstico Explicativo", width="large"),
+                "Sector": st.column_config.TextColumn("Sector", width="medium"),
             },
         )
 
@@ -1249,7 +1331,7 @@ with tab_radar:
             st.plotly_chart(fig, use_container_width=True)
 
         with col_card:
-            st.markdown(
+            md_html(
                 f"""
                 <div class="inv-ticket">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
@@ -1271,8 +1353,7 @@ with tab_radar:
                     <div class="inv-ticket-row"><span class="inv-ticket-key">TP1 Principal (+2R)</span><span class="inv-ticket-val" style="color:#6EE7B7; font-weight:700;">${float(fila_sel['TP1 2R ($)']):,.2f}</span></div>
                     <div class="inv-ticket-row"><span class="inv-ticket-key">TP2 Extendido (+3R)</span><span class="inv-ticket-val" style="color:#38BDF8;">${float(fila_sel['TP2 3R ($)']):,.2f}</span></div>
                 </div>
-                """,
-                unsafe_allow_html=True,
+                """
             )
             st.caption("Pasa a la pestaña **Time Machine y Boleta** para simular las 10,000 rutas sobre TP1 y enviar a Alpaca.")
 
@@ -1372,13 +1453,14 @@ with tab_boleta:
                 help=f"Con tu entrada y Stop actuales -> TP1 (2R): ${tp1_calc:,.2f} | TP2 (3R): ${tp2_calc:,.2f}",
             )
         with p4:
-            # Por defecto siempre Limit para evitar deslizamientos intradía al abrir boleta
             tipo_orden = st.radio(
                 "Tipo de Orden de Entrada",
                 options=["Limit (Precio exacto)", "Market (Apertura/Vivo)"],
                 index=0,
                 key=f"tipo_ord_{tk_boleta}",
             )
+
+        es_orden_limit = tipo_orden.startswith("Limit")
 
         with st.expander("📈 Ver Gráfico 1D de Preparación con tus niveles (Entrada / SL / TP1 / TP2)", expanded=False):
             fig_prep = construir_grafico_1d(
@@ -1415,7 +1497,7 @@ with tab_boleta:
                 use_container_width=True,
             )
         with col_hint:
-            st.markdown(
+            md_html(
                 f"""
                 <div style="padding-top: 6px; font-size: 13px; color: #8B949E;">
                     Estado: <b style="color:#E6EDF3;">{html.escape(est_boleta_inst)}</b> ·
@@ -1423,8 +1505,7 @@ with tab_boleta:
                     Ref. TP1 (2R): <span class="mono" style="color:#6EE7B7;">${tp1_calc:,.2f}</span> ·
                     Ref. TP2 (3R): <span class="mono" style="color:#38BDF8;">${tp2_calc:,.2f}</span>
                 </div>
-                """,
-                unsafe_allow_html=True,
+                """
             )
 
         if correr_tm:
@@ -1448,14 +1529,13 @@ with tab_boleta:
 
         if tm_actual is not None:
             st.divider()
-            st.markdown(
+            md_html(
                 f"""
                 <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
                     <div style="font-size:16px; font-weight:600; color:#E6EDF3;">02 · Simulación Time Machine y Backtest 2A ({'TP1 +2R' if es_tp1 else 'TP2 +3R'})</div>
                     {clasificar_veredicto_html(tm_actual['veredicto'])}
                 </div>
-                """,
-                unsafe_allow_html=True,
+                """
             )
 
             t1, t2, t3, t4, t5 = st.columns(5)
@@ -1467,7 +1547,7 @@ with tab_boleta:
 
             bt = tm_actual["backtest_real"]
             color_bt = "#34D399" if bt["esperanza_r"] > 0 else "#F87171"
-            st.markdown(
+            md_html(
                 f"""
                 <div class="inv-card inv-card-accent" style="padding: 12px 16px; font-size: 13px; color: #B6C0CE;">
                     <b style="color:#E6EDF3;">Evidencia Histórica (2 años · modo {html.escape(str(modo_tm))}):</b>
@@ -1477,8 +1557,7 @@ with tab_boleta:
                     <span class="mono">{bt['sin_resolver']}</span> abiertas al día {horizonte_tm} ·
                     Esperanza histórica: <span class="mono" style="color:{color_bt}; font-weight:700;">{bt['esperanza_r']:+.3f}R</span>
                 </div>
-                """,
-                unsafe_allow_html=True,
+                """
             )
 
             fig_tm = construir_grafico_timemachine(
@@ -1510,20 +1589,24 @@ with tab_boleta:
             max_por_sector=max_por_sector,
             ratio_minimo=1.95,
         )
+        eval_riesgo = ajustar_auditoria_orden(
+            eval_riesgo=eval_riesgo,
+            es_orden_limit=es_orden_limit,
+            mercado_abierto=mercado_abierto,
+        )
 
         # Validar negociabilidad en Alpaca si es un activo buscado manualmente fuera del Swingfolio 30
         bloqueo_alpaca_manual = False
         if tk_boleta in activos_manuales and not activos_manuales[tk_boleta].get("tradable", True):
             bloqueo_alpaca_manual = True
 
-        st.markdown(
+        md_html(
             f"""
             <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
                 <div style="font-size:16px; font-weight:600; color:#E6EDF3;">03 · Auditoría de Riesgo y Boleta Bracket GTC</div>
                 {badge_html("BLOCK · ACTIVO NO NEGOCIABLE", "block") if bloqueo_alpaca_manual else clasificar_veredicto_html(eval_riesgo['veredicto'])}
             </div>
-            """,
-            unsafe_allow_html=True,
+            """
         )
 
         col_aud, col_bol = st.columns([1.75, 1.05])
@@ -1533,42 +1616,12 @@ with tab_boleta:
         with col_bol:
             bol = eval_riesgo["boleta"]
             tp2_bol_usd = round(bol["qty_entera"] * max(0.0, tp2_calc - bol["entry_price"]), 2)
-            st.markdown(
-                f"""
-                <div class="inv-ticket">
-                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-                        <div>
-                            <div style="font-size:11px; text-transform:uppercase; letter-spacing:0.06em; color:#8B949E;">Order Ticket · Bracket GTC ({'TP1 2R' if es_tp1 else 'TP2 3R'})</div>
-                            <div style="font-family:'JetBrains Mono',monospace; font-size:20px; font-weight:700; color:#E6EDF3;">{bol['ticker']} · {bol['qty_entera']} acc.</div>
-                        </div>
-                        {badge_html("BUY " + ("LIMIT" if tipo_orden.startswith("Limit") else "MARKET"), "info")}
-                    </div>
-                """,
-                unsafe_allow_html=True,
-            )
-
-            render_barra_rr(
-                entrada=float(bol["entry_price"]),
-                stop_loss=float(bol["stop_price"]),
-                take_profit=float(bol["tp_price"]),
-                riesgo_usd=float(bol["perdida_planeada_usd"]),
-                beneficio_usd=float(bol["ganancia_objetivo_usd"]),
-                ratio_r=float(bol["ratio_r"]),
-            )
-
-            st.markdown(
-                f"""
-                    <div class="inv-ticket-row"><span class="inv-ticket-key">Sector</span><span class="inv-ticket-val">{html.escape(str(bol['sector']))}</span></div>
-                    <div class="inv-ticket-row"><span class="inv-ticket-key">Entrada de referencia</span><span class="inv-ticket-val">${bol['entry_price']:,.2f}</span></div>
-                    <div class="inv-ticket-row"><span class="inv-ticket-key">Stop Loss (-1R)</span><span class="inv-ticket-val" style="color:#FCA5A5;">${bol['stop_price']:,.2f} (-{bol['dist_stop_pct']:.2f}%)</span></div>
-                    <div class="inv-ticket-row"><span class="inv-ticket-key">Take Profit (Alpaca)</span><span class="inv-ticket-val" style="color:#6EE7B7; font-weight:700;">${bol['tp_price']:,.2f} ({bol['ratio_r']:.2f}R)</span></div>
-                    <div class="inv-ticket-row"><span class="inv-ticket-key">Ref. TP2 Extendido (+3R)</span><span class="inv-ticket-val" style="color:#38BDF8;">${tp2_calc:,.2f} (+${tp2_bol_usd:,.2f})</span></div>
-                    <div class="inv-ticket-row"><span class="inv-ticket-key">Inversión estimada</span><span class="inv-ticket-val">${bol['inversion_usd']:,.2f} ({bol['peso_cuenta_pct']:.1f}%)</span></div>
-                    <div class="inv-ticket-row"><span class="inv-ticket-key">Riesgo planeado (1R)</span><span class="inv-ticket-val" style="color:#FCA5A5;">-${bol['perdida_planeada_usd']:,.2f} ({bol['riesgo_real_pct']:.2f}%)</span></div>
-                    <div class="inv-ticket-row"><span class="inv-ticket-key">Ganancia en Take Profit</span><span class="inv-ticket-val" style="color:#6EE7B7;">+${bol['ganancia_objetivo_usd']:,.2f}</span></div>
-                </div>
-                """,
-                unsafe_allow_html=True,
+            render_boleta_bracket_html(
+                bol=bol,
+                es_tp1=es_tp1,
+                es_orden_limit=es_orden_limit,
+                tp2_calc=tp2_calc,
+                tp2_bol_usd=tp2_bol_usd,
             )
 
             if bloqueo_alpaca_manual:
@@ -1592,7 +1645,7 @@ with tab_boleta:
 
                 if enviar_btn and confirmado:
                     try:
-                        limit_px = bol["entry_price"] if tipo_orden.startswith("Limit") else None
+                        limit_px = bol["entry_price"] if es_orden_limit else None
                         resp_orden = broker.enviar_orden_bracket_gtc(
                             symbol=bol["ticker"],
                             qty_entera=bol["qty_entera"],
@@ -1617,9 +1670,8 @@ with tab_cuenta:
         if st.button("Actualizar Estado de Alpaca", type="primary", use_container_width=True):
             st.rerun()
     with col_inf:
-        st.markdown(
-            "<div style='padding-top:8px; font-size:13px; color:#8B949E;'>Monitoreo visual en tiempo real de tus posiciones abiertas y órdenes Bracket pendientes en Alpaca Paper.</div>",
-            unsafe_allow_html=True,
+        md_html(
+            "<div style='padding-top:8px; font-size:13px; color:#8B949E;'>Monitoreo visual en tiempo real de tus posiciones abiertas y órdenes Bracket pendientes en Alpaca Paper.</div>"
         )
 
     # Mapa de salidas activas (SL y TP) en Alpaca para cruzar con posiciones abiertas
@@ -1776,7 +1828,7 @@ with tab_cuenta:
             colchon_sl_pct = ((act_mon - sl_mon) / act_mon) * 100.0 if act_mon > 0 else 0.0
             color_pnl_m = "#34D399" if op_sel["pnl_usd"] >= 0 else "#F87171"
 
-            st.markdown(
+            md_html(
                 f"""
                 <div class="inv-ticket">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
@@ -1794,8 +1846,7 @@ with tab_cuenta:
                     <div class="inv-ticket-row"><span class="inv-ticket-key">Colchón sobre SL</span><span class="inv-ticket-val">{colchon_sl_pct:+.2f}%</span></div>
                     <div class="inv-ticket-row"><span class="inv-ticket-key">{'PnL Abierto' if es_pos else 'Por ganar hacia TP1'}</span><span class="inv-ticket-val" style="color:{color_pnl_m if es_pos else '#6EE7B7'};">{f"${op_sel['pnl_usd']:+,.2f} ({mult_r_vivo:+.2f}R)" if es_pos else f"+${falta_tp_usd:,.2f}"}</span></div>
                 </div>
-                """,
-                unsafe_allow_html=True,
+                """
             )
     else:
         st.info(
@@ -1936,9 +1987,8 @@ with tab_bitacora:
             key="sel_periodo_eq",
         )
     with col_b2:
-        st.markdown(
-            "<div style='padding-top:26px; font-size:13px; color:#8B949E;'>Sincronizado con el historial real de ejecuciones y portafolio de tu cuenta Paper.</div>",
-            unsafe_allow_html=True,
+        md_html(
+            "<div style='padding-top:26px; font-size:13px; color:#8B949E;'>Sincronizado con el historial real de ejecuciones y portafolio de tu cuenta Paper.</div>"
         )
 
     try:
