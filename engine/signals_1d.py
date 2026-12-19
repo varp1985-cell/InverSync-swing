@@ -116,12 +116,70 @@ def calcular_indicadores_1d(df_1d: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def evaluar_regimen_mercado(df_spy: pd.DataFrame) -> Dict[str, Any]:
+    """Evalúa el clima general del S&P 500 (SPY) en velas diarias 1D."""
+    if df_spy is None or len(df_spy) < 55:
+        return {
+            "disponible": False,
+            "estado": "SIN DATOS SPY",
+            "variante": "neutral",
+            "color": "#8B949E",
+            "cierre": 0.0,
+            "var_1d_pct": 0.0,
+            "rsi_14": 50.0,
+            "detalle": "Sincroniza el escáner para evaluar la tendencia del S&P 500.",
+        }
+
+    df_ind = calcular_indicadores_1d(df_spy)
+    hoy = df_ind.iloc[-1]
+    ayer = df_ind.iloc[-2]
+    cierre = float(hoy["Close"])
+    cierre_prev = float(ayer["Close"])
+    var_pct = ((cierre - cierre_prev) / cierre_prev) * 100.0 if cierre_prev > 0 else 0.0
+    ema21 = float(hoy["EMA_21"])
+    ema50 = float(hoy["EMA_50"])
+    rsi = float(hoy["RSI_14"]) if pd.notna(hoy["RSI_14"]) else 50.0
+
+    if cierre > ema21 and cierre > ema50:
+        return {
+            "disponible": True,
+            "estado": "VIENTO A FAVOR",
+            "variante": "pass",
+            "color": "#34D399",
+            "cierre": round(cierre, 2),
+            "var_1d_pct": round(var_pct, 2),
+            "rsi_14": round(rsi, 1),
+            "detalle": f"SPY sobre EMA 21 (${ema21:,.2f}) y EMA 50 (${ema50:,.2f}) · Entorno favorable para compras.",
+        }
+    if cierre >= ema50 or cierre >= ema21:
+        return {
+            "disponible": True,
+            "estado": "RÉGIMEN MIXTO",
+            "variante": "warn",
+            "color": "#FBBF24",
+            "cierre": round(cierre, 2),
+            "var_1d_pct": round(var_pct, 2),
+            "rsi_14": round(rsi, 1),
+            "detalle": f"SPY entre EMA 21 (${ema21:,.2f}) y EMA 50 (${ema50:,.2f}) · Priorizar señales con alta ventaja.",
+        }
+    return {
+        "disponible": True,
+        "estado": "PRESIÓN BAJISTA",
+        "variante": "block",
+        "color": "#F87171",
+        "cierre": round(cierre, 2),
+        "var_1d_pct": round(var_pct, 2),
+        "rsi_14": round(rsi, 1),
+        "detalle": f"SPY debajo de EMA 21 (${ema21:,.2f}) y EMA 50 (${ema50:,.2f}) · Riesgo alto de barrido de Stops.",
+    }
+
+
 def evaluar_activo_1d(
     ticker: str,
     df_1d: pd.DataFrame,
     sector: str = "Sin Sector",
 ) -> Dict[str, Any]:
-    """Evalúa la última vela diaria cerrada y calcula niveles de entrada, Stop Loss y TP 1:3."""
+    """Evalúa la última vela diaria cerrada y calcula Entrada, Stop Loss, TP1 (2R), TP2 (3R) y lectura táctica."""
     df_ind = calcular_indicadores_1d(df_1d)
     if len(df_ind) < 55:
         raise ValueError(f"{ticker}: historial insuficiente para cálculo 1D.")
@@ -168,23 +226,33 @@ def evaluar_activo_1d(
     else:
         modo_b = "⚪ Zona Neutra"
 
-    # Veredicto consolidado y orden de prioridad del Radar
+    # Veredicto consolidado, prioridad y explicación en lenguaje claro
     if gatillo_ema and gatillo_roja:
         estado, prioridad = "🟢 GATILLO DOBLE", 1
+        lectura = f"Confluencia alcista: cruce de 3 EMAs + rebote estadístico ({z_score:+.2f}σ)"
     elif gatillo_ema:
         estado, prioridad = "🟢 GATILLO EMA 1D", 2
+        lectura = f"Ruptura al cierre sobre EMA 8/21/50 (RSI {rsi:.0f}) · Evaluar entrada"
     elif gatillo_roja:
         estado, prioridad = "🟢 GATILLO FIN CICLO", 3
+        lectura = f"Giro alcista en piso estadístico ({z_score:+.2f}σ, RSI {rsi:.0f}) · Evaluar rebote"
     elif (z_score <= -1.5) or (not sobre_3_emas and dist_ema_pct >= -2.0):
         estado, prioridad = "⏳ EN PREPARACIÓN", 4
+        if z_score <= -1.5:
+            lectura = f"En zona de descuento ({z_score:+.2f}σ) aún sin giro · Esperar vela alcista"
+        else:
+            lectura = f"A {dist_ema_pct:+.1f}% de superar las 3 EMAs · Vigilar próximo cierre"
     elif z_score >= 1.5:
         estado, prioridad = "🎯 ZONA VERDE", 5
+        lectura = f"Extendido en techo del canal ({z_score:+.2f}σ) · Evitar compras por sobreprecio"
     elif sobre_3_emas:
         estado, prioridad = "🔵 EN TENDENCIA", 6
+        lectura = f"Tendencia activa sobre 3 EMAs (RSI {rsi:.0f}) · Esperar retroceso para entrar"
     else:
         estado, prioridad = "⚪ EN BANQUILLO", 7
+        lectura = f"Bajo medias móviles ({dist_ema_pct:+.1f}% a EMAs) · Sin señal activa hoy"
 
-    # Plan de salida preliminar: Stop bajo último mínimo de 10d (mínimo 1 ATR) y Objetivo 1:3
+    # Plan de salida: Stop bajo mínimo de 10d (mínimo 1 ATR), TP1 en +2.0R (Alpaca) y TP2 en +3.0R (Referencia)
     swing_low = float(hoy["SWING_LOW_10"]) if pd.notna(hoy["SWING_LOW_10"]) else cierre - atr
     stop_tecnico = swing_low - (0.20 * atr)
     stop_sugerido = round(max(0.01, min(stop_tecnico, cierre - atr)), 2)
@@ -195,13 +263,15 @@ def evaluar_activo_1d(
         riesgo_accion = round(cierre - stop_sugerido, 2)
 
     riesgo_dist_pct = round((riesgo_accion / cierre) * 100.0, 2)
-    tp_3r = round(cierre + (3.0 * riesgo_accion), 2)
+    tp1_2r = round(cierre + (2.0 * riesgo_accion), 2)
+    tp2_3r = round(cierre + (3.0 * riesgo_accion), 2)
 
     return {
         "Ticker": ticker,
         "Sector": sector,
         "Estado": estado,
         "Prioridad": prioridad,
+        "Lectura Táctica": lectura,
         "Cierre ($)": round(cierre, 2),
         "Var 1D (%)": round(cambio_pct, 2),
         "Modo A (EMAs)": modo_a,
@@ -211,7 +281,9 @@ def evaluar_activo_1d(
         "ATR 14 ($)": round(atr, 2),
         "Stop Sugerido ($)": stop_sugerido,
         "Dist. Stop (%)": riesgo_dist_pct,
-        "Objetivo 1:3 ($)": tp_3r,
+        "TP1 2R ($)": tp1_2r,
+        "TP2 3R ($)": tp2_3r,
+        "Objetivo 1:3 ($)": tp2_3r,
         "Zona Roja ($)": round(zona_roja, 2) if pd.notna(zona_roja) else None,
         "Zona Verde ($)": round(zona_verde, 2) if pd.notna(zona_verde) else None,
         "Fecha Vela": df_ind.index[-1].strftime("%Y-%m-%d"),
