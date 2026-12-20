@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import requests
 import streamlit as st
 from engine.alpaca_broker import AlpacaPaperBroker
@@ -1214,23 +1215,43 @@ def construir_grafico_1d(
     precio_vivo: Optional[float] = None,
     titulo_custom: Optional[str] = None,
 ) -> go.Figure:
-    """Genera el gráfico diario 1D con EMA 8/21/50, Canal Z-Score y niveles Entrada, SL, TP1 y TP2."""
-    df_ind = calcular_indicadores_1d(df_1d).tail(n_velas)
+    """Genera el gráfico diario 1D en 3 pisos: Precio (60%), Volumen + MA20 (20%) y RSI 14 (20%)."""
+    df_ind_full = calcular_indicadores_1d(df_1d).copy()
+    if "Volume" in df_ind_full.columns:
+        df_ind_full["Volume"] = pd.to_numeric(df_ind_full["Volume"], errors="coerce").fillna(0.0)
+    else:
+        df_ind_full["Volume"] = 0.0
+    df_ind_full["VOL_MA20"] = df_ind_full["Volume"].rolling(window=20, min_periods=1).mean()
 
-    fig = go.Figure()
+    df_ind = df_ind_full.tail(n_velas).copy()
 
+    fig = make_subplots(
+        rows=3,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.04,
+        row_heights=[0.60, 0.20, 0.20],
+    )
+
+    # ---- PISO 1: PRECIO (VELAS + EMAs + CANAL ±1.5σ + NIVELES OPERATIVOS) ----
     if sombrear_zonas and entry_ref and stop_sug and tp1_2r and tp1_2r > entry_ref > stop_sug:
         fig.add_hrect(
             y0=entry_ref,
             y1=tp1_2r,
             fillcolor="rgba(16, 185, 129, 0.08)",
             line_width=0,
+            layer="below",
+            row=1,
+            col=1,
         )
         fig.add_hrect(
             y0=stop_sug,
             y1=entry_ref,
             fillcolor="rgba(239, 68, 68, 0.09)",
             line_width=0,
+            layer="below",
+            row=1,
+            col=1,
         )
 
     fig.add_trace(
@@ -1242,8 +1263,12 @@ def construir_grafico_1d(
             close=df_ind["Close"],
             name="Precio 1D",
             increasing_line_color="#26A69A",
+            increasing_fillcolor="#26A69A",
             decreasing_line_color="#EF5350",
-        )
+            decreasing_fillcolor="#EF5350",
+        ),
+        row=1,
+        col=1,
     )
     fig.add_trace(
         go.Scatter(
@@ -1251,8 +1276,11 @@ def construir_grafico_1d(
             y=df_ind["EMA_8"],
             mode="lines",
             name="EMA 8",
-            line=dict(color="#38BDF8", width=1.4),
-        )
+            line=dict(color="#38BDF8", width=1.35),
+            hovertemplate="EMA 8: $%{y:,.2f}<extra></extra>",
+        ),
+        row=1,
+        col=1,
     )
     fig.add_trace(
         go.Scatter(
@@ -1260,8 +1288,11 @@ def construir_grafico_1d(
             y=df_ind["EMA_21"],
             mode="lines",
             name="EMA 21",
-            line=dict(color="#FBBF24", width=1.6),
-        )
+            line=dict(color="#FBBF24", width=1.55),
+            hovertemplate="EMA 21: $%{y:,.2f}<extra></extra>",
+        ),
+        row=1,
+        col=1,
     )
     fig.add_trace(
         go.Scatter(
@@ -1269,8 +1300,11 @@ def construir_grafico_1d(
             y=df_ind["EMA_50"],
             mode="lines",
             name="EMA 50",
-            line=dict(color="#A78BFA", width=1.8),
-        )
+            line=dict(color="#A78BFA", width=1.75),
+            hovertemplate="EMA 50: $%{y:,.2f}<extra></extra>",
+        ),
+        row=1,
+        col=1,
     )
     fig.add_trace(
         go.Scatter(
@@ -1279,7 +1313,10 @@ def construir_grafico_1d(
             mode="lines",
             name="Banda Sup. (+1.5σ)",
             line=dict(color="#34D399", width=1.0, dash="dot"),
-        )
+            hovertemplate="Banda +1.5σ: $%{y:,.2f}<extra></extra>",
+        ),
+        row=1,
+        col=1,
     )
     fig.add_trace(
         go.Scatter(
@@ -1288,7 +1325,10 @@ def construir_grafico_1d(
             mode="lines",
             name="Banda Inf. (-1.5σ)",
             line=dict(color="#F87171", width=1.0, dash="dot"),
-        )
+            hovertemplate="Banda -1.5σ: $%{y:,.2f}<extra></extra>",
+        ),
+        row=1,
+        col=1,
     )
 
     if entry_ref is not None and entry_ref > 0:
@@ -1299,6 +1339,8 @@ def construir_grafico_1d(
             annotation_text=f"Entrada ${entry_ref:,.2f}",
             annotation_position="top left",
             annotation_font_color="#93C5FD",
+            row=1,
+            col=1,
         )
 
     if precio_vivo is not None and precio_vivo > 0 and (entry_ref is None or abs(precio_vivo - entry_ref) >= 0.02):
@@ -1310,6 +1352,8 @@ def construir_grafico_1d(
             annotation_text=f"Actual ${precio_vivo:,.2f}",
             annotation_position="bottom left",
             annotation_font_color="#FDE68A",
+            row=1,
+            col=1,
         )
 
     if stop_sug and stop_sug > 0:
@@ -1320,6 +1364,8 @@ def construir_grafico_1d(
             annotation_text=f"Stop Loss ${stop_sug:,.2f}",
             annotation_position="bottom right",
             annotation_font_color="#FCA5A5",
+            row=1,
+            col=1,
         )
 
     if tp1_2r and tp1_2r > 0:
@@ -1330,6 +1376,8 @@ def construir_grafico_1d(
             annotation_text=f"TP1 (Alpaca) ${tp1_2r:,.2f}",
             annotation_position="top right",
             annotation_font_color="#6EE7B7",
+            row=1,
+            col=1,
         )
 
     if tp2_3r is not None and tp2_3r > 0 and abs(tp2_3r - tp1_2r) >= 0.05:
@@ -1340,19 +1388,102 @@ def construir_grafico_1d(
             annotation_text=f"TP2 (3R Ref.) ${tp2_3r:,.2f}",
             annotation_position="top right",
             annotation_font_color="#7DD3FC",
+            row=1,
+            col=1,
         )
+
+    # ---- PISO 2: VOLUMEN DIARIO + MEDIA 20 SESIONES ----
+    es_alcista = df_ind["Close"] >= df_ind["Open"]
+    vol_sobre_media = df_ind["Volume"] >= df_ind["VOL_MA20"]
+    colores_vol = [
+        ("rgba(38, 166, 154, 0.85)" if sm else "rgba(38, 166, 154, 0.38)")
+        if alc
+        else ("rgba(239, 83, 80, 0.85)" if sm else "rgba(239, 83, 80, 0.38)")
+        for alc, sm in zip(es_alcista, vol_sobre_media)
+    ]
+    fig.add_trace(
+        go.Bar(
+            x=df_ind.index,
+            y=df_ind["Volume"],
+            name="Volumen",
+            marker_color=colores_vol,
+            marker_line_width=0,
+            hovertemplate="Vol: %{y:,.0f}<extra></extra>",
+        ),
+        row=2,
+        col=1,
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=df_ind.index,
+            y=df_ind["VOL_MA20"],
+            mode="lines",
+            name="Vol. Prom. 20d",
+            line=dict(color="#CBD5E1", width=1.25),
+            hovertemplate="Prom. 20d: %{y:,.0f}<extra></extra>",
+        ),
+        row=2,
+        col=1,
+    )
+
+    # ---- PISO 3: RSI (14) CON BANDAS 35 / 50 / 70 ----
+    fig.add_hrect(
+        y0=35,
+        y1=70,
+        fillcolor="rgba(148, 163, 184, 0.06)",
+        line_width=0,
+        layer="below",
+        row=3,
+        col=1,
+    )
+    fig.add_hline(y=70, line_dash="dash", line_color="rgba(248, 113, 113, 0.78)", line_width=1.0, row=3, col=1)
+    fig.add_hline(y=50, line_dash="dot", line_color="rgba(148, 163, 184, 0.35)", line_width=0.9, row=3, col=1)
+    fig.add_hline(y=35, line_dash="dash", line_color="rgba(52, 211, 153, 0.78)", line_width=1.0, row=3, col=1)
+    fig.add_trace(
+        go.Scatter(
+            x=df_ind.index,
+            y=df_ind["RSI_14"],
+            mode="lines",
+            name="RSI (14)",
+            line=dict(color="#38BDF8", width=1.65),
+            hovertemplate="RSI (14): %{y:.1f}<extra></extra>",
+        ),
+        row=3,
+        col=1,
+    )
 
     aplicar_layout_plotly_oscuro(
         fig,
-        altura=480 if n_velas >= 85 else 440,
-        titulo=titulo_custom or f"{ticker} · Gráfico Diario 1D · Niveles Operativos (SL / TP1 / TP2)",
+        altura=690 if n_velas >= 85 else 630,
+        titulo=titulo_custom or f"{ticker} · Gráfico Diario 1D (Precio · Volumen · RSI 14)",
     )
-    fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])])
-    fig.update_yaxes(title_text="Precio (USD)")
     fig.update_layout(
         xaxis_rangeslider_visible=False,
-        legend=dict(orientation="h", yanchor="top", y=-0.12, xanchor="center", x=0.5),
-        margin=dict(l=48, r=20, t=48, b=66),
+        xaxis2_rangeslider_visible=False,
+        xaxis3_rangeslider_visible=False,
+        hovermode="x unified",
+        hoverlabel=dict(bgcolor="#0F1522", bordercolor="#2B3852", font=dict(color="#F0F6FC", size=12)),
+        legend=dict(orientation="h", yanchor="top", y=-0.08, xanchor="center", x=0.5),
+        margin=dict(l=58, r=22, t=50, b=76),
+    )
+    fig.update_xaxes(
+        rangebreaks=[dict(bounds=["sat", "mon"])],
+        showspikes=True,
+        spikemode="across",
+        spikesnap="cursor",
+        spikecolor="rgba(148, 163, 184, 0.45)",
+        spikethickness=1,
+        spikedash="dot",
+    )
+    fig.update_yaxes(title_text="Precio (USD)", gridcolor="#232836", row=1, col=1)
+    fig.update_yaxes(title_text="Volumen", showgrid=False, row=2, col=1)
+    fig.update_yaxes(
+        title_text="RSI (14)",
+        range=[0, 100],
+        tickvals=[35, 50, 70],
+        showgrid=False,
+        row=3,
+        col=1,
     )
     return fig
 
