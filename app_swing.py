@@ -1,6 +1,7 @@
 import hmac
 import html
 import importlib
+import inspect
 import math
 import os
 import re
@@ -41,6 +42,15 @@ calcular_indicadores_1d = _signals_mod.calcular_indicadores_1d
 escanear_swingfolio = _signals_mod.escanear_swingfolio
 evaluar_activo_1d = _signals_mod.evaluar_activo_1d
 evaluar_regimen_mercado = _signals_mod.evaluar_regimen_mercado
+
+# Estaciones principales del menú de navegación
+ESTACIONES_NAV: List[Tuple[str, str]] = [
+    ("radar", "01 · Radar y Buscador"),
+    ("analisis", "02 · Análisis y Ejecución"),
+    ("seguimiento", "03 · Seguimiento en Vivo"),
+    ("bitacora", "04 · Bitácora y Replay"),
+    ("metodologia", "05 · Metodología"),
+]
 
 # Directorio corporativo del Swingfolio 30 y acciones frecuentes en EE. UU.
 NOMBRES_EMPRESAS_BASE: Dict[str, str] = {
@@ -106,72 +116,15 @@ def md_html(raw_html: str) -> None:
 
 
 def inyectar_estilos_navegacion_pro() -> None:
-    """Estiliza la barra principal de 5 estaciones cubriendo todos los selectores DOM de Streamlit."""
+    """
+    Jerarquía cromática institucional:
+    - Navegación principal (5 botones sólidos): Azul Cobalto (#2563EB) activo / Pizarra (#161D2E) inactivo.
+    - Botones de acción operativa: Verde institucional (#1D8A7E -> #14695F).
+    """
     md_html(
         """
         <style>
-        [data-baseweb="tab-list"],
-        [role="tablist"] {
-            display: flex !important;
-            flex-wrap: wrap !important;
-            width: 100% !important;
-            gap: 10px !important;
-            background: #101521 !important;
-            padding: 10px 12px !important;
-            border-radius: 12px !important;
-            border: 1px solid #283347 !important;
-            margin: 6px 0 18px 0 !important;
-            box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35) !important;
-        }
-        [data-baseweb="tab-list"] > button,
-        [data-baseweb="tab-list"] [role="tab"],
-        button[data-testid="stTab"],
-        [data-baseweb="tab"] {
-            flex: 1 1 180px !important;
-            justify-content: center !important;
-            align-items: center !important;
-            min-height: 46px !important;
-            height: auto !important;
-            padding: 10px 14px !important;
-            border-radius: 9px !important;
-            background: #171E2E !important;
-            border: 1px solid #2A354B !important;
-            color: #A8B5C8 !important;
-            margin: 0 !important;
-            transition: all 0.16s ease-in-out !important;
-        }
-        [data-baseweb="tab-list"] > button *,
-        [data-baseweb="tab-list"] [role="tab"] *,
-        button[data-testid="stTab"] *,
-        [data-baseweb="tab"] * {
-            font-size: 15px !important;
-            font-weight: 700 !important;
-            letter-spacing: 0.01em !important;
-            line-height: 1.25 !important;
-            color: inherit !important;
-            margin: 0 !important;
-        }
-        [data-baseweb="tab-list"] > button:hover,
-        [data-baseweb="tab-list"] [role="tab"]:hover,
-        button[data-testid="stTab"]:hover,
-        [data-baseweb="tab"]:hover {
-            background: #202A3F !important;
-            color: #F0F6FC !important;
-            border-color: #3E4F6E !important;
-        }
-        [data-baseweb="tab-list"] > button[aria-selected="true"],
-        [data-baseweb="tab-list"] [role="tab"][aria-selected="true"],
-        button[data-testid="stTab"][aria-selected="true"],
-        [data-baseweb="tab"][aria-selected="true"] {
-            background: linear-gradient(135deg, rgba(38, 166, 154, 0.30) 0%, rgba(16, 185, 129, 0.18) 100%) !important;
-            color: #FFFFFF !important;
-            border: 1.5px solid #26A69A !important;
-            box-shadow: 0 0 16px rgba(38, 166, 154, 0.30), inset 0 -3px 0 #26A69A !important;
-        }
-        [data-baseweb="tab-highlight"],
-        [data-baseweb="tab-border"] {
-            display: none !important;
-        }
+        /* 1. Botones primarios de acción operativa (Escáner, Viabilidad, Envío a Alpaca) */
         button[kind="primary"],
         button[data-testid="stBaseButton-primary"] {
             background: linear-gradient(135deg, #1D8A7E 0%, #14695F 100%) !important;
@@ -184,12 +137,173 @@ def inyectar_estilos_navegacion_pro() -> None:
             background: linear-gradient(135deg, #24A193 0%, #197D72 100%) !important;
             border-color: #34D399 !important;
         }
+
+        /* 2. Marco contenedor de la Barra de 5 Botones Sólidos */
+        .st-key-inv_nav_shell,
+        div[data-testid="stElementContainer"]:has(#inv-nav-marker) + div,
+        div.element-container:has(#inv-nav-marker) + div {
+            background: #0F1522 !important;
+            border: 1px solid #26334D !important;
+            border-radius: 12px !important;
+            padding: 9px 11px !important;
+            margin: 4px 0 16px 0 !important;
+            box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36) !important;
+        }
+
+        /* 3. Geometría y tipografía de los 5 botones de navegación */
+        .st-key-nav_btn_radar button,
+        .st-key-nav_btn_analisis button,
+        .st-key-nav_btn_seguimiento button,
+        .st-key-nav_btn_bitacora button,
+        .st-key-nav_btn_metodologia button,
+        .st-key-inv_nav_shell button,
+        div[data-testid="stElementContainer"]:has(#inv-nav-marker) + div button,
+        div.element-container:has(#inv-nav-marker) + div button {
+            min-height: 46px !important;
+            border-radius: 9px !important;
+            padding: 8px 10px !important;
+            transition: all 0.16s ease-in-out !important;
+        }
+        .st-key-nav_btn_radar button p,
+        .st-key-nav_btn_analisis button p,
+        .st-key-nav_btn_seguimiento button p,
+        .st-key-nav_btn_bitacora button p,
+        .st-key-nav_btn_metodologia button p,
+        .st-key-inv_nav_shell button p,
+        div[data-testid="stElementContainer"]:has(#inv-nav-marker) + div button p,
+        div.element-container:has(#inv-nav-marker) + div button p {
+            font-size: 14px !important;
+            font-weight: 700 !important;
+            letter-spacing: 0.01em !important;
+            line-height: 1.25 !important;
+        }
+
+        /* 4. Estaciones inactivas: bloque pizarra oscuro con realce azul al pasar el cursor */
+        .st-key-nav_btn_radar button[kind="secondary"],
+        .st-key-nav_btn_analisis button[kind="secondary"],
+        .st-key-nav_btn_seguimiento button[kind="secondary"],
+        .st-key-nav_btn_bitacora button[kind="secondary"],
+        .st-key-nav_btn_metodologia button[kind="secondary"],
+        .st-key-nav_btn_radar button[data-testid="stBaseButton-secondary"],
+        .st-key-nav_btn_analisis button[data-testid="stBaseButton-secondary"],
+        .st-key-nav_btn_seguimiento button[data-testid="stBaseButton-secondary"],
+        .st-key-nav_btn_bitacora button[data-testid="stBaseButton-secondary"],
+        .st-key-nav_btn_metodologia button[data-testid="stBaseButton-secondary"],
+        .st-key-inv_nav_shell button[kind="secondary"],
+        .st-key-inv_nav_shell button[data-testid="stBaseButton-secondary"],
+        div[data-testid="stElementContainer"]:has(#inv-nav-marker) + div button[kind="secondary"],
+        div[data-testid="stElementContainer"]:has(#inv-nav-marker) + div button[data-testid="stBaseButton-secondary"],
+        div.element-container:has(#inv-nav-marker) + div button[kind="secondary"] {
+            background: #161D2E !important;
+            border: 1px solid #2B3852 !important;
+            color: #B8C4D9 !important;
+        }
+        .st-key-nav_btn_radar button[kind="secondary"]:hover,
+        .st-key-nav_btn_analisis button[kind="secondary"]:hover,
+        .st-key-nav_btn_seguimiento button[kind="secondary"]:hover,
+        .st-key-nav_btn_bitacora button[kind="secondary"]:hover,
+        .st-key-nav_btn_metodologia button[kind="secondary"]:hover,
+        .st-key-nav_btn_radar button[data-testid="stBaseButton-secondary"]:hover,
+        .st-key-nav_btn_analisis button[data-testid="stBaseButton-secondary"]:hover,
+        .st-key-nav_btn_seguimiento button[data-testid="stBaseButton-secondary"]:hover,
+        .st-key-nav_btn_bitacora button[data-testid="stBaseButton-secondary"]:hover,
+        .st-key-nav_btn_metodologia button[data-testid="stBaseButton-secondary"]:hover,
+        .st-key-inv_nav_shell button[kind="secondary"]:hover,
+        .st-key-inv_nav_shell button[data-testid="stBaseButton-secondary"]:hover,
+        div[data-testid="stElementContainer"]:has(#inv-nav-marker) + div button[kind="secondary"]:hover,
+        div[data-testid="stElementContainer"]:has(#inv-nav-marker) + div button[data-testid="stBaseButton-secondary"]:hover,
+        div.element-container:has(#inv-nav-marker) + div button[kind="secondary"]:hover {
+            background: #1F2A42 !important;
+            border-color: #3B82F6 !important;
+            color: #FFFFFF !important;
+        }
+
+        /* 5. Estación activa: Azul Cobalto Institucional (#2563EB) */
+        .st-key-nav_btn_radar button[kind="primary"],
+        .st-key-nav_btn_analisis button[kind="primary"],
+        .st-key-nav_btn_seguimiento button[kind="primary"],
+        .st-key-nav_btn_bitacora button[kind="primary"],
+        .st-key-nav_btn_metodologia button[kind="primary"],
+        .st-key-nav_btn_radar button[data-testid="stBaseButton-primary"],
+        .st-key-nav_btn_analisis button[data-testid="stBaseButton-primary"],
+        .st-key-nav_btn_seguimiento button[data-testid="stBaseButton-primary"],
+        .st-key-nav_btn_bitacora button[data-testid="stBaseButton-primary"],
+        .st-key-nav_btn_metodologia button[data-testid="stBaseButton-primary"],
+        .st-key-inv_nav_shell button[kind="primary"],
+        .st-key-inv_nav_shell button[data-testid="stBaseButton-primary"],
+        div[data-testid="stElementContainer"]:has(#inv-nav-marker) + div button[kind="primary"],
+        div[data-testid="stElementContainer"]:has(#inv-nav-marker) + div button[data-testid="stBaseButton-primary"],
+        div.element-container:has(#inv-nav-marker) + div button[kind="primary"] {
+            background: linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%) !important;
+            border: 1.5px solid #60A5FA !important;
+            color: #FFFFFF !important;
+            box-shadow: 0 4px 15px rgba(37, 99, 235, 0.40) !important;
+        }
+        .st-key-nav_btn_radar button[kind="primary"]:hover,
+        .st-key-nav_btn_analisis button[kind="primary"]:hover,
+        .st-key-nav_btn_seguimiento button[kind="primary"]:hover,
+        .st-key-nav_btn_bitacora button[kind="primary"]:hover,
+        .st-key-nav_btn_metodologia button[kind="primary"]:hover,
+        .st-key-nav_btn_radar button[data-testid="stBaseButton-primary"]:hover,
+        .st-key-nav_btn_analisis button[data-testid="stBaseButton-primary"]:hover,
+        .st-key-nav_btn_seguimiento button[data-testid="stBaseButton-primary"]:hover,
+        .st-key-nav_btn_bitacora button[data-testid="stBaseButton-primary"]:hover,
+        .st-key-nav_btn_metodologia button[data-testid="stBaseButton-primary"]:hover,
+        .st-key-inv_nav_shell button[kind="primary"]:hover,
+        .st-key-inv_nav_shell button[data-testid="stBaseButton-primary"]:hover,
+        div[data-testid="stElementContainer"]:has(#inv-nav-marker) + div button[kind="primary"]:hover,
+        div[data-testid="stElementContainer"]:has(#inv-nav-marker) + div button[data-testid="stBaseButton-primary"]:hover,
+        div.element-container:has(#inv-nav-marker) + div button[kind="primary"]:hover {
+            background: linear-gradient(135deg, #3B82F6 0%, #2563EB 100%) !important;
+            border-color: #93C5FD !important;
+        }
         </style>
         """
     )
 
 
 inyectar_estilos_navegacion_pro()
+
+
+def cambiar_estacion(clave_estacion: str, ticker_destino: Optional[str] = None) -> None:
+    """Cambia la estación activa de inmediato en un único ciclo de renderizado."""
+    st.session_state["estacion_activa"] = clave_estacion
+    if ticker_destino:
+        st.session_state["ticker_activo"] = ticker_destino
+
+
+def render_barra_navegacion_botones() -> str:
+    """Dibuja el menú principal como 5 botones sólidos a ancho completo y devuelve la clave activa."""
+    claves_validas = {k for k, _ in ESTACIONES_NAV}
+    actual = str(st.session_state.get("estacion_activa", "radar"))
+    if actual not in claves_validas:
+        actual = "radar"
+        st.session_state["estacion_activa"] = actual
+
+    soporta_key_container = "key" in inspect.signature(st.container).parameters
+
+    def _dibujar_fila_botones() -> None:
+        cols_nav = st.columns(len(ESTACIONES_NAV), gap="small")
+        for idx, (clave, etiqueta) in enumerate(ESTACIONES_NAV):
+            es_activa = clave == actual
+            with cols_nav[idx]:
+                st.button(
+                    etiqueta,
+                    key=f"nav_btn_{clave}",
+                    type="primary" if es_activa else "secondary",
+                    use_container_width=True,
+                    on_click=cambiar_estacion,
+                    args=(clave,),
+                )
+
+    if soporta_key_container:
+        with st.container(key="inv_nav_shell"):
+            _dibujar_fila_botones()
+    else:
+        md_html('<div id="inv-nav-marker" style="display:none;"></div>')
+        _dibujar_fila_botones()
+
+    return str(st.session_state.get("estacion_activa", actual))
 
 
 def limpiar_texto_institucional(texto: Any) -> str:
@@ -1364,21 +1478,24 @@ if reg_spy.get("disponible"):
         """
     )
 
-# Barra de Navegación Principal de 5 Estaciones
-tab_radar, tab_boleta, tab_cuenta, tab_bitacora, tab_metodologia = st.tabs(
-    [
-        "01 · Radar y Buscador",
-        "02 · Análisis y Ejecución",
-        "03 · Seguimiento en Vivo",
-        "04 · Bitácora y Replay",
-        "05 · Metodología",
-    ]
-)
+# Menú Principal: Barra de 5 Botones Sólidos (Azul Cobalto activo / Pizarra inactivo)
+estacion_activa = render_barra_navegacion_botones()
 
 # ==============================================================================
-# PESTAÑA 1: RADAR SWINGFOLIO 30 + BUSCADOR MANUAL + GUÍA DE SEÑALES
+# ESTACIÓN 01: RADAR SWINGFOLIO 30 + BUSCADOR MANUAL + GUÍA DE SEÑALES
 # ==============================================================================
-with tab_radar:
+if estacion_activa == "radar":
+    opciones_filtro_radar = [
+        "Universo completo (30 + manuales)",
+        "Señales Activas y En Vigilancia",
+        "Solo Señales Activas",
+        "En Tendencia (Sobre EMAs)",
+        "Solo Zona Extendida (+1.5σ)",
+    ]
+    idx_flt_guardado = int(st.session_state.get("filtro_radar_idx", 0))
+    if idx_flt_guardado >= len(opciones_filtro_radar):
+        idx_flt_guardado = 0
+
     col_btn1, col_btn2, col_flt = st.columns([1.35, 0.95, 1.7])
     with col_btn1:
         ejecutar_scan = st.button(
@@ -1391,15 +1508,11 @@ with tab_radar:
     with col_flt:
         filtro_vista = st.selectbox(
             "Filtro del Radar",
-            options=[
-                "Universo completo (30 + manuales)",
-                "Señales Activas y En Vigilancia",
-                "Solo Señales Activas",
-                "En Tendencia (Sobre EMAs)",
-                "Solo Zona Extendida (+1.5σ)",
-            ],
+            options=opciones_filtro_radar,
+            index=idx_flt_guardado,
             label_visibility="collapsed",
         )
+        st.session_state["filtro_radar_idx"] = opciones_filtro_radar.index(filtro_vista)
 
     if forzar_refresco:
         cargar_datos_swingfolio.clear()
@@ -1431,7 +1544,7 @@ with tab_radar:
     ):
         st.caption(
             "Consulta cualquier acción estadounidense fuera de las 30 base (ej. TTWO, AMD, UBER, DIS, AVGO). "
-            "El motor verifica su disponibilidad en Alpaca Paper, calcula sus niveles técnicos 1D y la deja lista en 02 · Análisis y Ejecución."
+            "El motor verifica su disponibilidad en Alpaca Paper, calcula sus niveles técnicos 1D y la habilita en 02 · Análisis y Ejecución."
         )
         with st.form("form_busqueda_manual_swing"):
             cm1, cm2, cm3 = st.columns([1.5, 1.3, 1.2])
@@ -1567,10 +1680,15 @@ with tab_radar:
                 """
             )
 
-            cb_m1, cb_m2 = st.columns([2.2, 1.0])
+            cb_m1, cb_m2 = st.columns([1.6, 1.0])
             with cb_m1:
-                st.caption(
-                    f"`{ult_tk_man}` ya quedó agregada a la tabla y seleccionada en **`02 · Análisis y Ejecución`**."
+                st.button(
+                    f"Abrir {ult_tk_man} en 02 · Análisis y Ejecución ➔",
+                    key="btn_jump_analisis_man",
+                    type="primary",
+                    use_container_width=True,
+                    on_click=cambiar_estacion,
+                    args=("analisis", ult_tk_man),
                 )
             with cb_m2:
                 if st.button("Limpiar Búsquedas Manuales", key="btn_clear_man", use_container_width=True):
@@ -1679,11 +1797,11 @@ with tab_radar:
         render_cuadro_explicativo_senales_html(df_radar=df_radar, mercado_abierto=mercado_abierto)
 
 # ==============================================================================
-# PESTAÑA 2: ANÁLISIS Y EJECUCIÓN (GRÁFICO 1D + MONTE CARLO + BOLETA ALPACA)
+# ESTACIÓN 02: ANÁLISIS Y EJECUCIÓN (GRÁFICO 1D + MONTE CARLO + BOLETA ALPACA)
 # ==============================================================================
-with tab_boleta:
+elif estacion_activa == "analisis":
     if df_radar.empty:
-        st.warning("Escanea primero el Swingfolio 30 en la pestaña 01 · Radar y Buscador.")
+        st.warning("Escanea primero el Swingfolio 30 en la estación 01 · Radar y Buscador.")
     else:
         opciones_tk = df_radar["Ticker"].tolist()
         mapa_etiquetas_tk = {
@@ -2017,18 +2135,29 @@ with tab_boleta:
                             take_profit_price=bol["tp_price"],
                             limit_entry_price=limit_px,
                         )
-                        st.success(
+                        st.session_state["ultima_orden_enviada_msg"] = (
                             f"Orden Bracket GTC aceptada por Alpaca Paper "
-                            f"(ID: `{resp_orden.get('id', 'N/A')}` · Estado: `{resp_orden.get('status', 'N/A')}`). "
-                            f"Abre **`03 · Seguimiento en Vivo`** para monitorear su gráfico."
+                            f"(ID: `{resp_orden.get('id', 'N/A')}` · Estado: `{resp_orden.get('status', 'N/A')}`)."
                         )
+                        st.rerun()
                     except Exception as err_ord:
                         st.error(f"Alpaca rechazó la orden: {err_ord}")
 
+            msg_ok_ord = st.session_state.pop("ultima_orden_enviada_msg", None)
+            if msg_ok_ord:
+                st.success(msg_ok_ord)
+                st.button(
+                    "Ir a 03 · Seguimiento en Vivo ➔",
+                    key="btn_ir_seguimiento_post_ord",
+                    use_container_width=True,
+                    on_click=cambiar_estacion,
+                    args=("seguimiento",),
+                )
+
 # ==============================================================================
-# PESTAÑA 3: MONITOR GRÁFICO DE SEGUIMIENTO EN VIVO Y ÓRDENES ALPACA
+# ESTACIÓN 03: MONITOR GRÁFICO DE SEGUIMIENTO EN VIVO Y ÓRDENES ALPACA
 # ==============================================================================
-with tab_cuenta:
+elif estacion_activa == "seguimiento":
     col_ref, col_inf = st.columns([1.25, 2.75])
     with col_ref:
         if st.button("Actualizar Estado de Alpaca", type="primary", use_container_width=True):
@@ -2349,9 +2478,9 @@ with tab_cuenta:
         st.caption("Sin órdenes pendientes en cola.")
 
 # ==============================================================================
-# PESTAÑA 4: BITÁCORA DE TRADES, CURVA DE CAPITAL Y REPLAY GRÁFICO
+# ESTACIÓN 04: BITÁCORA DE TRADES, CURVA DE CAPITAL Y REPLAY GRÁFICO
 # ==============================================================================
-with tab_bitacora:
+elif estacion_activa == "bitacora":
     col_b1, col_b2 = st.columns([1.3, 2.7])
     with col_b1:
         periodo_eq = st.selectbox(
@@ -2479,7 +2608,7 @@ with tab_bitacora:
             st.plotly_chart(fig_rep, use_container_width=True)
 
 # ==============================================================================
-# PESTAÑA 5: METODOLOGÍA Y GUÍA EDUCATIVA
+# ESTACIÓN 05: METODOLOGÍA Y GUÍA EDUCATIVA
 # ==============================================================================
-with tab_metodologia:
+else:
     render_pestana_metodologia()
