@@ -7,6 +7,7 @@ import os
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -1203,6 +1204,128 @@ def obtener_cotizaciones_alpaca_iex(
     return resultado
 
 
+def _sync_toggle_sr(widget_key: str) -> None:
+    """Mantiene sincronizado el estado ON/OFF de las líneas S/R aunque cambies de estación."""
+    st.session_state["sr_horizontales_activo"] = bool(st.session_state.get(widget_key, False))
+
+
+def _agrupar_niveles_pivote(
+    pivotes: List[Tuple[pd.Timestamp, float]],
+    es_resistencia: bool,
+    tol_pct: float,
+    max_niveles: int,
+) -> List[Dict[str, Any]]:
+    """Fusiona pivotes cercanos (<= tol_pct) y conserva los más próximos al precio actual."""
+    if not pivotes:
+        return []
+    ordenados = sorted(pivotes, key=lambda x: x[1], reverse=(not es_resistencia))
+    grupos: List[Dict[str, Any]] = []
+    for fecha, precio in ordenados:
+        asignado = False
+        for g in grupos:
+            if abs(precio - g["precio"]) / max(0.01, g["precio"]) <= tol_pct:
+                g["precio"] = max(g["precio"], precio) if es_resistencia else min(g["precio"], precio)
+                if fecha < g["fecha"]:
+                    g["fecha"] = fecha
+                g["toques"] += 1
+                asignado = True
+                break
+        if not asignado:
+            grupos.append({"fecha": fecha, "precio": float(precio), "toques": 1})
+    grupos.sort(key=lambda g: g["precio"], reverse=(not es_resistencia))
+    return grupos[:max_niveles]
+
+
+def calcular_niveles_horizontales_pendientes(
+    df_1d: pd.DataFrame,
+    precio_ref: Optional[float] = None,
+    ventana: int = 5,
+    max_por_lado: int = 3,
+    tol_pct: float = 0.01,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """
+    Detecta niveles horizontales activos/pendientes estilo HeatMap sobre el historial completo:
+    - Techos verdes (resistencias): máximos pivote (ventana velas por lado) aún no superados.
+    - Pisos rojos (soportes): mínimos pivote (ventana velas por lado) aún no perforados.
+    """
+    vacio: Dict[str, List[Dict[str, Any]]] = {"resistencias": [], "soportes": []}
+    if df_1d is None or df_1d.empty or len(df_1d) < (2 * ventana + 5):
+        return vacio
+    if "High" not in df_1d.columns or "Low" not in df_1d.columns or "Close" not in df_1d.columns:
+        return vacio
+
+    highs = pd.to_numeric(df_1d["High"], errors="coerce").to_numpy(dtype=float)
+    lows = pd.to_numeric(df_1d["Low"], errors="coerce").to_numpy(dtype=float)
+    closes = pd.to_numeric(df_1d["Close"], errors="coerce").to_numpy(dtype=float)
+    fechas = df_1d.index
+
+    valid_c = closes[np.isfinite(closes)]
+    if len(valid_c) == 0:
+        return vacio
+    ref = float(precio_ref) if (precio_ref and precio_ref > 0) else float(valid_c[-1])
+
+    n = len(df_1d)
+    res_raw: List[Tuple[pd.Timestamp, float]] = []
+    sup_raw: List[Tuple[pd.Timestamp, float]] = []
+
+    for i in range(ventana, n - ventana):
+        hi = highs[i]
+        lo = lows[i]
+        if not (np.isfinite(hi) and np.isfinite(lo)):
+            continue
+
+        left_h = highs[i - ventana : i]
+        right_h = highs[i + 1 : i + ventana + 1]
+        if np.isfinite(left_h).all() and np.isfinite(right_h).all():
+            if hi >= np.max(left_h) and hi > np.max(right_h):
+                fut_h = highs[i + 1 :]
+                if hi > ref and np.isfinite(fut_h).any() and np.nanmax(fut_h) <= hi:
+                    res_raw.append((fechas[i], float(hi)))
+
+        left_l = lows[i - ventana : i]
+        right_l = lows[i + 1 : i + ventana + 1]
+        if np.isfinite(left_l).all() and np.isfinite(right_l).all():
+            if lo <= np.min(left_l) and lo < np.min(right_l):
+                fut_l = lows[i + 1 :]
+                if lo < ref and np.isfinite(fut_l).any() and np.nanmin(fut_l) >= lo:
+                    sup_raw.append((fechas[i], float(lo)))
+
+    resistencias = _agrupar_niveles_pivote(res_raw, es_resistencia=True, tol_pct=tol_pct, max_niveles=max_por_lado)
+    soportes = _agrupar_niveles_pivote(sup_raw, es_resistencia=False, tol_pct=tol_pct, max_niveles=max_por_lado)
+    return {"resistencias": resistencias, "soportes": soportes}
+
+
+def _formatear_resumen_sr_html(
+    niveles_sr: Dict[str, List[Dict[str, Any]]],
+    mostrar_sr: bool,
+) -> str:
+    """Resumen compacto de 1 línea junto al interruptor ON/OFF de niveles horizontales."""
+    if not mostrar_sr:
+        return (
+            '<div style="padding-top:4px;font-size:12px;color:#8B949E;">'
+            'Capa apagada · Actívala para proyectar hasta 3 techos (verdes) y 3 pisos (rojos) activos no perforados.'
+            '</div>'
+        )
+    res = niveles_sr.get("resistencias", [])
+    sup = niveles_sr.get("soportes", [])
+    txt_r = (
+        " · ".join(f'${n["precio"]:,.2f} <span style="color:#6E7681;">({n["fecha"].strftime("%d %b")})</span>' for n in res)
+        if res
+        else "Sin techos pendientes"
+    )
+    txt_s = (
+        " · ".join(f'${n["precio"]:,.2f} <span style="color:#6E7681;">({n["fecha"].strftime("%d %b")})</span>' for n in sup)
+        if sup
+        else "Sin pisos pendientes"
+    )
+    return (
+        '<div style="padding-top:3px;font-size:12px;color:#CBD5E1;display:flex;flex-wrap:wrap;gap:14px;">'
+        f'<span><b style="color:#34D399;">Techos:</b> <span class="mono">{txt_r}</span></span>'
+        f'<span><b style="color:#F87171;">Pisos:</b> <span class="mono">{txt_s}</span></span>'
+        '</div>'
+    )
+
+
 def construir_grafico_1d(
     ticker: str,
     df_1d: pd.DataFrame,
@@ -1214,6 +1337,8 @@ def construir_grafico_1d(
     sombrear_zonas: bool = False,
     precio_vivo: Optional[float] = None,
     titulo_custom: Optional[str] = None,
+    mostrar_sr: bool = False,
+    niveles_sr: Optional[Dict[str, List[Dict[str, Any]]]] = None,
 ) -> go.Figure:
     """Genera el gráfico diario 1D en 3 pisos: Precio (60%), Volumen + MA20 (20%) y RSI 14 (20%)."""
     df_ind_full = calcular_indicadores_1d(df_1d).copy()
@@ -1224,6 +1349,11 @@ def construir_grafico_1d(
     df_ind_full["VOL_MA20"] = df_ind_full["Volume"].rolling(window=20, min_periods=1).mean()
 
     df_ind = df_ind_full.tail(n_velas).copy()
+    px_ref_sr = (
+        float(precio_vivo)
+        if (precio_vivo and precio_vivo > 0)
+        else (float(df_ind["Close"].iloc[-1]) if not df_ind.empty else 0.0)
+    )
 
     fig = make_subplots(
         rows=3,
@@ -1330,6 +1460,92 @@ def construir_grafico_1d(
         row=1,
         col=1,
     )
+
+    # ---- CAPA OPCIONAL (ON/OFF): NIVELES HORIZONTALES PENDIENTES ESTILO HEATMAP ----
+    if mostrar_sr and not df_ind.empty:
+        datos_sr = (
+            niveles_sr
+            if niveles_sr is not None
+            else calcular_niveles_horizontales_pendientes(df_1d, precio_ref=px_ref_sr)
+        )
+        fecha_min_vis = df_ind.index[0]
+
+        for es_res, clave_sr, nom_leyenda, grp_leyenda, color_ln, pos_txt, pref_lbl in [
+            (True, "resistencias", "Techos Pendientes (R)", "sr_res", "#34D399", "top right", "R"),
+            (False, "soportes", "Pisos Pendientes (S)", "sr_sup", "#F87171", "bottom right", "S"),
+        ]:
+            lista_niv = datos_sr.get(clave_sr, [])
+            for idx_n, niv in enumerate(lista_niv):
+                px_niv = float(niv["precio"])
+                f_orig = niv["fecha"]
+                toques = int(niv.get("toques", 1))
+                dist_pct = ((px_niv - px_ref_sr) / px_ref_sr * 100.0) if px_ref_sr > 0 else 0.0
+                f_str = f_orig.strftime("%Y-%m-%d")
+                f_corta = f_orig.strftime("%d %b")
+                es_previo = f_orig < fecha_min_vis
+
+                # Recortar inicio al borde izquierdo visible para no comprimir las velas
+                df_seg = df_ind[df_ind.index >= f_orig]
+                if df_seg.empty:
+                    df_seg = df_ind
+                xs_seg = df_seg.index
+                ys_seg = [px_niv] * len(xs_seg)
+
+                etiqueta_id = f"{pref_lbl}{idx_n + 1}"
+                txt_arr = [""] * len(xs_seg)
+                txt_arr[0] = (
+                    f"{etiqueta_id}* ${px_niv:,.2f} (desde {f_corta})"
+                    if es_previo
+                    else f"{etiqueta_id} ${px_niv:,.2f}"
+                )
+                suf_toq = f" · {toques} toques" if toques > 1 else ""
+                tipo_lbl = "Techo" if es_res else "Piso"
+
+                fig.add_trace(
+                    go.Scatter(
+                        x=xs_seg,
+                        y=ys_seg,
+                        mode="lines+text" if idx_n == 0 else "lines",
+                        name=nom_leyenda,
+                        legendgroup=grp_leyenda,
+                        showlegend=(idx_n == 0),
+                        line=dict(
+                            color=color_ln,
+                            width=1.8 if idx_n == 0 else 1.25,
+                            dash="solid" if idx_n == 0 else "dash",
+                        ),
+                        opacity=0.92 if idx_n == 0 else 0.65,
+                        text=txt_arr if idx_n == 0 else None,
+                        textposition=pos_txt,
+                        textfont=dict(size=10, color=color_ln),
+                        hovertemplate=(
+                            f"{tipo_lbl} {etiqueta_id}: $%{{y:,.2f}} "
+                            f"({dist_pct:+.1f}% · origen {f_str}{suf_toq})<extra></extra>"
+                        ),
+                    ),
+                    row=1,
+                    col=1,
+                )
+
+                if not es_previo:
+                    fig.add_trace(
+                        go.Scatter(
+                            x=[f_orig],
+                            y=[px_niv],
+                            mode="markers",
+                            name=nom_leyenda,
+                            legendgroup=grp_leyenda,
+                            showlegend=False,
+                            marker=dict(
+                                size=6 if idx_n == 0 else 5,
+                                color=color_ln,
+                                line=dict(color="#0F1522", width=1),
+                            ),
+                            hoverinfo="skip",
+                        ),
+                        row=1,
+                        col=1,
+                    )
 
     if entry_ref is not None and entry_ref > 0:
         fig.add_hline(
@@ -2377,11 +2593,30 @@ elif estacion_activa == "analisis":
             """
         )
 
-        # Gráfico 1D visible por defecto en esta estación
+        # Gráfico 1D visible por defecto en esta estación (con interruptor S/R ON/OFF persistente)
         with st.expander(
             f"📊 Gráfico Diario 1D — {tk_boleta} ({nombre_emp_b}) · Niveles Entrada / SL / TP1 / TP2",
             expanded=True,
         ):
+            c_tog_sr, c_res_sr = st.columns([1.35, 2.65])
+            with c_tog_sr:
+                mostrar_sr_b = st.toggle(
+                    "Niveles Horizontales (S/R)",
+                    value=bool(st.session_state.get("sr_horizontales_activo", False)),
+                    key="tog_sr_analisis",
+                    on_change=_sync_toggle_sr,
+                    args=("tog_sr_analisis",),
+                    help="Proyecta hasta 3 techos verdes (máximos no superados) y 3 pisos rojos (mínimos no perforados) con confirmación de 5 velas por lado.",
+                )
+            px_ref_sr_b = px_actual_b if mercado_abierto else cierre_1d_b
+            niveles_sr_b = (
+                calcular_niveles_horizontales_pendientes(df_b, precio_ref=px_ref_sr_b)
+                if mostrar_sr_b
+                else {"resistencias": [], "soportes": []}
+            )
+            with c_res_sr:
+                md_html(_formatear_resumen_sr_html(niveles_sr_b, mostrar_sr_b))
+
             fig_prep = construir_grafico_1d(
                 ticker=tk_boleta,
                 df_1d=df_b,
@@ -2393,6 +2628,8 @@ elif estacion_activa == "analisis":
                 sombrear_zonas=True,
                 precio_vivo=px_actual_b if mercado_abierto else None,
                 titulo_custom=f"{tk_boleta} ({nombre_emp_b}) · Estructura Diaria 1D y Zonas Operativas",
+                mostrar_sr=mostrar_sr_b,
+                niveles_sr=niveles_sr_b,
             )
             st.plotly_chart(fig_prep, use_container_width=True)
 
@@ -2748,6 +2985,24 @@ elif estacion_activa == "seguimiento":
         c_gmon, c_tmon = st.columns([2.3, 1.0])
         with c_gmon:
             if df_mon is not None and not df_mon.empty:
+                c_tog_mon, c_res_mon = st.columns([1.45, 2.55])
+                with c_tog_mon:
+                    mostrar_sr_mon = st.toggle(
+                        "Niveles Horizontales (S/R)",
+                        value=bool(st.session_state.get("sr_horizontales_activo", False)),
+                        key="tog_sr_seguimiento",
+                        on_change=_sync_toggle_sr,
+                        args=("tog_sr_seguimiento",),
+                        help="Proyecta hasta 3 techos verdes (máximos no superados) y 3 pisos rojos (mínimos no perforados) con confirmación de 5 velas por lado.",
+                    )
+                niveles_sr_mon = (
+                    calcular_niveles_horizontales_pendientes(df_mon, precio_ref=act_mon)
+                    if mostrar_sr_mon
+                    else {"resistencias": [], "soportes": []}
+                )
+                with c_res_mon:
+                    md_html(_formatear_resumen_sr_html(niveles_sr_mon, mostrar_sr_mon))
+
                 fig_mon = construir_grafico_1d(
                     ticker=tk_mon,
                     df_1d=df_mon,
@@ -2759,6 +3014,8 @@ elif estacion_activa == "seguimiento":
                     sombrear_zonas=True,
                     precio_vivo=act_mon,
                     titulo_custom=f"{tk_mon} ({nom_mon}) · Seguimiento en Vivo Alpaca ({'En Mercado' if op_sel['modo'] == 'POSICION' else 'Orden en Cola'})",
+                    mostrar_sr=mostrar_sr_mon,
+                    niveles_sr=niveles_sr_mon,
                 )
                 st.plotly_chart(fig_mon, use_container_width=True)
             else:
