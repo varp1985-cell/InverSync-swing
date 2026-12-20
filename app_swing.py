@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 import plotly.graph_objects as go
+import requests
 import streamlit as st
 from engine.alpaca_broker import AlpacaPaperBroker
 from engine.journal import (
@@ -32,7 +33,7 @@ from ui.theme import (
     render_pestana_metodologia,
 )
 
-# Recarga en caliente si Streamlit Cloud mantenía en memoria la versión previa de signals_1d
+# Recarga en caliente si Streamlit Cloud mantenía en memoria una versión previa de signals_1d
 if not hasattr(_signals_mod, "evaluar_regimen_mercado"):
     _signals_mod = importlib.reload(_signals_mod)
 
@@ -51,13 +52,89 @@ aplicar_tema_institucional()
 
 
 def compactar_html(raw_html: str) -> str:
-    """Quita sangrías >=4 espacios y líneas vacías para evitar que Markdown muestre HTML crudo."""
+    """Quita sangrías >=4 espacios y líneas vacías para evitar bloques de código en Markdown."""
     return "\n".join(ln.strip() for ln in str(raw_html).splitlines() if ln.strip())
 
 
 def md_html(raw_html: str) -> None:
-    """Renderiza HTML en Streamlit sin sangrías que disparen bloques de código."""
+    """Renderiza HTML en Streamlit en formato compacto."""
     st.markdown(compactar_html(raw_html), unsafe_allow_html=True)
+
+
+def inyectar_estilos_navegacion_pro() -> None:
+    """Amplía y destaca la barra principal de 5 estaciones y armoniza botones primarios."""
+    md_html(
+        """
+        <style>
+        div[data-testid="stTabs"] [data-baseweb="tab-list"] {
+            display: flex !important;
+            flex-wrap: wrap !important;
+            width: 100% !important;
+            gap: 10px !important;
+            background: #101521 !important;
+            padding: 9px 10px !important;
+            border-radius: 12px !important;
+            border: 1px solid #283347 !important;
+            margin: 6px 0 18px 0 !important;
+            box-shadow: 0 6px 18px rgba(0, 0, 0, 0.34) !important;
+        }
+        div[data-testid="stTabs"] button[data-baseweb="tab"] {
+            flex: 1 1 180px !important;
+            justify-content: center !important;
+            align-items: center !important;
+            min-height: 48px !important;
+            height: auto !important;
+            padding: 10px 16px !important;
+            border-radius: 9px !important;
+            background: #171E2E !important;
+            border: 1px solid #2A354B !important;
+            color: #A8B5C8 !important;
+            margin: 0 !important;
+            transition: all 0.16s ease-in-out !important;
+        }
+        div[data-testid="stTabs"] button[data-baseweb="tab"] p,
+        div[data-testid="stTabs"] button[data-baseweb="tab"] span,
+        div[data-testid="stTabs"] button[data-baseweb="tab"] div {
+            font-size: 15px !important;
+            font-weight: 700 !important;
+            letter-spacing: 0.01em !important;
+            line-height: 1.25 !important;
+            color: inherit !important;
+            margin: 0 !important;
+        }
+        div[data-testid="stTabs"] button[data-baseweb="tab"]:hover {
+            background: #202A3F !important;
+            color: #F0F6FC !important;
+            border-color: #3E4F6E !important;
+        }
+        div[data-testid="stTabs"] button[data-baseweb="tab"][aria-selected="true"] {
+            background: linear-gradient(135deg, rgba(38, 166, 154, 0.28) 0%, rgba(16, 185, 129, 0.16) 100%) !important;
+            color: #FFFFFF !important;
+            border: 1.5px solid #26A69A !important;
+            box-shadow: 0 0 16px rgba(38, 166, 154, 0.28), inset 0 -3px 0 #26A69A !important;
+        }
+        div[data-testid="stTabs"] [data-baseweb="tab-highlight"],
+        div[data-testid="stTabs"] [data-baseweb="tab-border"] {
+            display: none !important;
+        }
+        button[kind="primary"],
+        button[data-testid="stBaseButton-primary"] {
+            background: linear-gradient(135deg, #1D8A7E 0%, #14695F 100%) !important;
+            border: 1px solid #26A69A !important;
+            color: #FFFFFF !important;
+            font-weight: 700 !important;
+        }
+        button[kind="primary"]:hover,
+        button[data-testid="stBaseButton-primary"]:hover {
+            background: linear-gradient(135deg, #24A193 0%, #197D72 100%) !important;
+            border-color: #34D399 !important;
+        }
+        </style>
+        """
+    )
+
+
+inyectar_estilos_navegacion_pro()
 
 
 def limpiar_texto_institucional(texto: Any) -> str:
@@ -71,24 +148,34 @@ def limpiar_texto_institucional(texto: Any) -> str:
     return re.sub(r"\s+", " ", limpio).strip()
 
 
-def formatear_estado_institucional(estado_raw: str, prioridad: int) -> str:
-    """Traduce el estado interno del motor al estándar visual institucional."""
+def formatear_estado_corto(estado_raw: str, prioridad: int) -> str:
+    """Devuelve únicamente la etiqueta corta del estado para evitar cortes en la tabla."""
     txt = str(estado_raw or "").upper()
-    if prioridad <= 3 or "GATILLO" in txt:
-        if "DOBLE" in txt or ("EMA" in txt and "CICLO" in txt):
-            return "SEÑAL ACTIVA · CONFLUENCIA"
-        if "EMA" in txt:
-            return "SEÑAL ACTIVA · TENDENCIA EMA"
-        if "CICLO" in txt or "ROJA" in txt:
-            return "SEÑAL ACTIVA · REVERSIÓN"
+    if prioridad <= 3 or "GATILLO" in txt or "SEÑAL ACTIVA" in txt:
         return "SEÑAL ACTIVA"
-    if prioridad == 4 or "PREPARAC" in txt:
+    if prioridad == 4 or "PREPARAC" in txt or "VIGILANCIA" in txt:
         return "EN VIGILANCIA"
-    if prioridad == 5 or "VERDE" in txt:
-        return "ZONA EXTENDIDA (+1.5σ)"
+    if prioridad == 5 or "VERDE" in txt or "EXTENDIDA" in txt:
+        return "ZONA EXTENDIDA"
     if prioridad == 6 or "TENDENCIA" in txt:
-        return "EN TENDENCIA (SOBRE EMAs)"
+        return "EN TENDENCIA"
     return "NEUTRO"
+
+
+def construir_diagnostico_tabla(estado_raw: str, prioridad: int, lectura_raw: Any) -> str:
+    """Concentra el detalle completo del patrón únicamente en la columna Diagnóstico."""
+    base = limpiar_texto_institucional(lectura_raw)
+    txt = str(estado_raw or "").upper()
+    if prioridad == 1 or "DOBLE" in txt:
+        pref = "Confluencia (EMAs + Piso -1.5σ)"
+        return base if "confluencia" in base.lower() else f"{pref} · {base}"
+    if prioridad == 2 or ("GATILLO" in txt and "EMA" in txt):
+        pref = "Tendencia EMA"
+        return base if base.lower().startswith("tendencia ema") else f"{pref} · {base}"
+    if prioridad == 3 or "CICLO" in txt or "ROJA" in txt:
+        pref = "Reversión (-1.5σ)"
+        return base if base.lower().startswith("reversión") else f"{pref} · {base}"
+    return base
 
 
 def variante_badge_prioridad(prioridad: int) -> str:
@@ -141,7 +228,7 @@ def ajustar_auditoria_orden(
             copia["Detalle"] = detalle_txt.replace("(meta estándar 1:3)", "(meta estándar TP1 2.0R / TP2 3.0R)")
         elif "Horario de Mercado" in regla_txt and (not mercado_abierto) and es_orden_limit:
             copia["Estado"] = "🟢 PASS"
-            copia["Detalle"] = "Mercado NY cerrado · Orden Limit GTC lista para apertura sin deslizamiento."
+            copia["Detalle"] = "Mercado NY cerrado · Orden Limit GTC lista para apertura."
 
         checks_nuevos.append(copia)
 
@@ -167,17 +254,17 @@ def _aplicar_estilo_celda(styler: Any, func: Any, subset: List[str]) -> Any:
 
 
 def estilizar_tabla_radar(df_vis: pd.DataFrame) -> Any:
-    """Aplica colores dinámicos por estado, variación diaria, osciladores y niveles operativos."""
+    """Aplica colores dinámicos por estado corto, precio actual, variación diaria y niveles operativos."""
     def _color_estado(val: Any) -> str:
-        txt = str(val or "").upper()
-        if txt.startswith("SEÑAL ACTIVA"):
-            return "color: #34D399; font-weight: 700; background-color: rgba(16, 185, 129, 0.13);"
-        if txt.startswith("EN VIGILANCIA"):
-            return "color: #FBBF24; font-weight: 600; background-color: rgba(245, 158, 11, 0.09);"
-        if txt.startswith("EN TENDENCIA"):
-            return "color: #38BDF8; font-weight: 600;"
-        if txt.startswith("ZONA EXTENDIDA"):
-            return "color: #C084FC; font-weight: 600;"
+        txt = str(val or "").strip().upper()
+        if txt == "SEÑAL ACTIVA":
+            return "color: #34D399; font-weight: 700; background-color: rgba(16, 185, 129, 0.14);"
+        if txt == "EN VIGILANCIA":
+            return "color: #FBBF24; font-weight: 700; background-color: rgba(245, 158, 11, 0.10);"
+        if txt == "EN TENDENCIA":
+            return "color: #38BDF8; font-weight: 700;"
+        if txt == "ZONA EXTENDIDA":
+            return "color: #C084FC; font-weight: 700;"
         return "color: #6E7681;"
 
     def _color_var(val: Any) -> str:
@@ -218,8 +305,10 @@ def estilizar_tabla_radar(df_vis: pd.DataFrame) -> Any:
         styler = _aplicar_estilo_celda(styler, _color_estado, ["Estado"])
     if "Ticker" in df_vis.columns:
         styler = _aplicar_estilo_celda(styler, lambda _: "font-weight: 700; color: #F0F6FC;", ["Ticker"])
-    if "Lectura Táctica" in df_vis.columns:
-        styler = _aplicar_estilo_celda(styler, lambda _: "color: #B6C0CE;", ["Lectura Táctica"])
+    if "Precio Actual ($)" in df_vis.columns:
+        styler = _aplicar_estilo_celda(styler, lambda _: "font-weight: 700; color: #F8FAFC;", ["Precio Actual ($)"])
+    if "Diagnóstico" in df_vis.columns:
+        styler = _aplicar_estilo_celda(styler, lambda _: "color: #B6C0CE;", ["Diagnóstico"])
     if "Var 1D (%)" in df_vis.columns:
         styler = _aplicar_estilo_celda(styler, _color_var, ["Var 1D (%)"])
     if "RSI 14" in df_vis.columns:
@@ -276,6 +365,7 @@ def render_tabla_auditoria_html(checks: List[Dict[str, Any]]) -> None:
 
 def render_boleta_bracket_html(
     bol: Dict[str, Any],
+    precio_actual_mkt: float,
     es_tp1: bool,
     es_orden_limit: bool,
     tp2_calc: float,
@@ -287,6 +377,13 @@ def render_boleta_bracket_html(
     pct_benef_bar = round(100.0 - pct_riesgo_bar, 1)
     etiqueta_meta = "TP1 2R" if es_tp1 else "TP2 3R"
     tipo_badge = badge_html("BUY " + ("LIMIT" if es_orden_limit else "MARKET"), "info")
+
+    desv_ent_pct = (
+        ((precio_actual_mkt - float(bol["entry_price"])) / float(bol["entry_price"])) * 100.0
+        if float(bol["entry_price"]) > 0
+        else 0.0
+    )
+    color_px_mkt = "#FDE68A" if abs(desv_ent_pct) >= 0.5 else "#E6EDF3"
 
     tarjeta = f"""
     <div class="inv-ticket">
@@ -309,7 +406,8 @@ def render_boleta_bracket_html(
             </div>
         </div>
         <div class="inv-ticket-row"><span class="inv-ticket-key">Sector</span><span class="inv-ticket-val">{html.escape(str(bol['sector']))}</span></div>
-        <div class="inv-ticket-row"><span class="inv-ticket-key">Entrada de referencia</span><span class="inv-ticket-val">${bol['entry_price']:,.2f}</span></div>
+        <div class="inv-ticket-row"><span class="inv-ticket-key">Precio Actual Mercado</span><span class="inv-ticket-val" style="color:{color_px_mkt};">${precio_actual_mkt:,.2f} ({desv_ent_pct:+.2f}%)</span></div>
+        <div class="inv-ticket-row"><span class="inv-ticket-key">Entrada Orden ({'Limit' if es_orden_limit else 'Ref.'})</span><span class="inv-ticket-val" style="color:#93C5FD;">${bol['entry_price']:,.2f}</span></div>
         <div class="inv-ticket-row"><span class="inv-ticket-key">Stop Loss (-1R)</span><span class="inv-ticket-val" style="color:#FCA5A5;">${bol['stop_price']:,.2f} (-{bol['dist_stop_pct']:.2f}%)</span></div>
         <div class="inv-ticket-row"><span class="inv-ticket-key">Take Profit (Alpaca)</span><span class="inv-ticket-val" style="color:#6EE7B7;font-weight:700;">${bol['tp_price']:,.2f} ({bol['ratio_r']:.2f}R)</span></div>
         <div class="inv-ticket-row"><span class="inv-ticket-key">Ref. TP2 Extendido (+3R)</span><span class="inv-ticket-val" style="color:#38BDF8;">${tp2_calc:,.2f} (+${tp2_bol_usd:,.2f})</span></div>
@@ -427,6 +525,60 @@ def cargar_ticker_individual_1d(ticker: str) -> Optional[pd.DataFrame]:
     """Descarga bajo demanda 2 años de velas diarias para búsquedas manuales o seguimiento."""
     datos_tk, _ = descargar_velas_1d([ticker], periodo="2y")
     return datos_tk.get(ticker.strip().upper())
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def obtener_cotizaciones_alpaca_iex(
+    tickers: Tuple[str, ...],
+    api_key: str,
+    secret_key: str,
+    mercado_abierto: bool,
+) -> Dict[str, Dict[str, Optional[float]]]:
+    """
+    Consulta en lote los precios actuales vía Alpaca Market Data v2 (feed gratuito IEX),
+    refrescando cada 60 segundos. Si un símbolo no figura, la app usa su último cierre 1D.
+    """
+    limpios = sorted({str(t).strip().upper() for t in tickers if t and str(t).strip()})
+    if not limpios or not api_key or not secret_key:
+        return {}
+
+    headers = {
+        "APCA-API-KEY-ID": api_key,
+        "APCA-API-SECRET-KEY": secret_key,
+        "Accept": "application/json",
+    }
+    resultado: Dict[str, Dict[str, Optional[float]]] = {}
+
+    for idx in range(0, len(limpios), 50):
+        lote = limpios[idx : idx + 50]
+        try:
+            resp = requests.get(
+                "https://data.alpaca.markets/v2/stocks/snapshots",
+                headers=headers,
+                params={"symbols": ",".join(lote), "feed": "iex"},
+                timeout=6,
+            )
+            if not resp.ok:
+                continue
+            payload = resp.json()
+        except Exception:
+            continue
+
+        for sym, snap in (payload or {}).items():
+            if not isinstance(snap, dict):
+                continue
+            trade_px = float((snap.get("latestTrade") or {}).get("p") or 0.0)
+            daily_c = float((snap.get("dailyBar") or {}).get("c") or 0.0)
+            prev_c = float((snap.get("prevDailyBar") or {}).get("c") or 0.0)
+
+            px = trade_px if (mercado_abierto and trade_px > 0) else (daily_c if daily_c > 0 else trade_px)
+            if px > 0:
+                var_vivo = ((px - prev_c) / prev_c * 100.0) if prev_c > 0 else None
+                resultado[sym.upper()] = {
+                    "precio": round(px, 2),
+                    "var_pct": round(var_vivo, 2) if var_vivo is not None else None,
+                }
+    return resultado
 
 
 def construir_grafico_1d(
@@ -906,7 +1058,8 @@ elif filas_manuales_extra:
 else:
     df_radar = df_radar_base.copy()
 
-# Asegurar retrocompatibilidad de columnas nuevas si hay caché previa en sesión
+# Asegurar columnas y enriquecer con Precio Actual ($) desde Alpaca Market Data IEX
+cotizaciones_vivo: Dict[str, Dict[str, Optional[float]]] = {}
 if not df_radar.empty:
     if "TP1 2R ($)" not in df_radar.columns:
         riesgo_col = (df_radar["Cierre ($)"] - df_radar["Stop Sugerido ($)"]).clip(lower=0.01)
@@ -914,7 +1067,39 @@ if not df_radar.empty:
     if "TP2 3R ($)" not in df_radar.columns:
         df_radar["TP2 3R ($)"] = df_radar["Objetivo 1:3 ($)"]
     if "Lectura Táctica" not in df_radar.columns:
-        df_radar["Lectura Táctica"] = "Pulsa Actualizar Escáner 1D para ver la lectura detallada."
+        df_radar["Lectura Táctica"] = "Pulsa Actualizar Escáner y Precios para ver la lectura detallada."
+
+    simbolos_cotizar = tuple(
+        sorted(
+            set(df_radar["Ticker"].astype(str).str.upper().tolist())
+            | {str(o.get("symbol", "")).upper() for o in ordenes_abiertas if o.get("symbol")}
+        )
+    )
+    cotizaciones_vivo = obtener_cotizaciones_alpaca_iex(
+        tickers=simbolos_cotizar,
+        api_key=api_k,
+        secret_key=sec_k,
+        mercado_abierto=mercado_abierto,
+    )
+
+    precios_actuales: List[float] = []
+    variaciones_actuales: List[float] = []
+    for _, r_tk in df_radar.iterrows():
+        sym_r = str(r_tk["Ticker"]).upper()
+        cierre_1d_r = float(r_tk["Cierre ($)"])
+        var_1d_r = float(r_tk["Var 1D (%)"])
+        snap_r = cotizaciones_vivo.get(sym_r)
+        if mercado_abierto and snap_r and snap_r.get("precio"):
+            precios_actuales.append(float(snap_r["precio"]))
+            variaciones_actuales.append(
+                float(snap_r["var_pct"]) if snap_r.get("var_pct") is not None else var_1d_r
+            )
+        else:
+            precios_actuales.append(cierre_1d_r)
+            variaciones_actuales.append(var_1d_r)
+
+    df_radar["Precio Actual ($)"] = precios_actuales
+    df_radar["Var 1D (%)"] = variaciones_actuales
 
 activos_en_uso = {
     str(p.get("symbol", "")).upper() for p in posiciones_activas if p.get("symbol")
@@ -967,7 +1152,7 @@ if reg_spy.get("disponible"):
     c_var_spy = "#34D399" if var_spy >= 0 else "#F87171"
     md_html(
         f"""
-        <div style="background:#121722; border:1px solid #252B3B; border-left:4px solid {reg_spy['color']}; border-radius:10px; padding:10px 16px; margin-bottom:14px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
+        <div style="background:#121722; border:1px solid #252B3B; border-left:4px solid {reg_spy['color']}; border-radius:10px; padding:10px 16px; margin-bottom:10px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
             <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
                 <span style="font-size:11px; text-transform:uppercase; letter-spacing:0.06em; color:#8B949E; font-weight:700;">Clima S&amp;P 500 (SPY 1D)</span>
                 {badge_html(reg_spy['estado'], reg_spy['variante'])}
@@ -978,13 +1163,14 @@ if reg_spy.get("disponible"):
         """
     )
 
+# Barra de Navegación Principal de 5 Estaciones (estilizada a ancho completo)
 tab_radar, tab_boleta, tab_cuenta, tab_bitacora, tab_metodologia = st.tabs(
     [
-        "◈ Radar y Buscador Manual",
-        "◷ Time Machine y Boleta",
-        "▣ Seguimiento en Vivo (Alpaca)",
-        "▤ Bitácora y Replay",
-        "◎ Metodología",
+        "01 · Radar y Buscador",
+        "02 · Time Machine y Boleta",
+        "03 · Seguimiento en Vivo",
+        "04 · Bitácora y Replay",
+        "05 · Metodología",
     ]
 )
 
@@ -995,7 +1181,7 @@ with tab_radar:
     col_btn1, col_btn2, col_flt = st.columns([1.35, 0.95, 1.7])
     with col_btn1:
         ejecutar_scan = st.button(
-            "Actualizar Escáner 1D",
+            "Actualizar Escáner y Precios",
             type="primary",
             use_container_width=True,
         )
@@ -1017,6 +1203,7 @@ with tab_radar:
     if forzar_refresco:
         cargar_datos_swingfolio.clear()
         cargar_ticker_individual_1d.clear()
+        obtener_cotizaciones_alpaca_iex.clear()
         st.session_state.pop("datos_1d", None)
         st.session_state.pop("df_spy", None)
         st.session_state.pop("df_radar", None)
@@ -1025,7 +1212,8 @@ with tab_radar:
         st.rerun()
 
     if ejecutar_scan:
-        with st.spinner("Actualizando velas diarias (1D) del Swingfolio 30 y S&P 500..."):
+        obtener_cotizaciones_alpaca_iex.clear()
+        with st.spinner("Actualizando precios actuales y velas diarias (1D) del Swingfolio 30..."):
             datos_all_up, fallidos_up = cargar_datos_swingfolio(tickers_descarga)
             df_spy_up = datos_all_up.get("SPY")
             datos_swing_up = {k: v for k, v in datos_all_up.items() if k in set(tickers_base)}
@@ -1037,12 +1225,12 @@ with tab_radar:
 
     # --- BUSCADOR MANUAL LIBRE (CUALQUIER ACCIÓN DE EE. UU.) ---
     with st.expander(
-        "🔎 Buscador Manual Libre — Calcular Entrada, SL, TP1 (+2R) y TP2 (+3R) de cualquier acción",
+        "🔎 Buscador Manual Libre — Calcular Precio Actual, SL, TP1 (+2R) y TP2 (+3R) de cualquier acción",
         expanded=bool(activos_manuales),
     ):
         st.caption(
             "Consulta cualquier acción estadounidense fuera de las 30 base (ej. TTWO, AMD, UBER, DIS, AVGO). "
-            "El motor verifica su disponibilidad en Alpaca Paper, calcula sus niveles técnicos 1D y la habilita para Time Machine."
+            "El motor verifica su disponibilidad en Alpaca Paper, calcula sus niveles técnicos 1D y la habilita en Time Machine."
         )
         with st.form("form_busqueda_manual_swing"):
             cm1, cm2, cm3 = st.columns([1.5, 1.3, 1.2])
@@ -1100,6 +1288,7 @@ with tab_radar:
                             "df_1d": df_man,
                             "evaluacion": eval_man,
                         }
+                        obtener_cotizaciones_alpaca_iex.clear()
                         st.session_state["ultimo_manual_tk"] = tk_query_in
                         st.session_state["ticker_activo"] = tk_query_in
                         st.rerun()
@@ -1109,6 +1298,8 @@ with tab_radar:
             datos_m = activos_manuales[ult_tk_man]
             ev_m = datos_m["evaluacion"]
             ent_m = float(ev_m["Cierre ($)"])
+            snap_man = cotizaciones_vivo.get(ult_tk_man)
+            px_act_m = float(snap_man["precio"]) if (mercado_abierto and snap_man and snap_man.get("precio")) else ent_m
             sl_m = float(ev_m["Stop Sugerido ($)"])
             tp1_m = float(ev_m["TP1 2R ($)"])
             tp2_m = float(ev_m["TP2 3R ($)"])
@@ -1119,7 +1310,8 @@ with tab_radar:
             gain_tp1_m = round(qty_m * (tp1_m - ent_m), 2)
             gain_tp2_m = round(qty_m * (tp2_m - ent_m), 2)
 
-            est_m_txt = formatear_estado_institucional(str(ev_m["Estado"]), int(ev_m["Prioridad"]))
+            est_m_txt = formatear_estado_corto(str(ev_m["Estado"]), int(ev_m["Prioridad"]))
+            diag_m_txt = construir_diagnostico_tabla(str(ev_m["Estado"]), int(ev_m["Prioridad"]), ev_m["Lectura Táctica"])
             pill_m = variante_badge_prioridad(int(ev_m["Prioridad"]))
             alpaca_badge = (
                 badge_html("ALPACA TRADABLE", "pass")
@@ -1138,13 +1330,13 @@ with tab_radar:
                         <div style="display:flex; gap:6px; flex-wrap:wrap;">{alpaca_badge} {badge_html(est_m_txt, pill_m)}</div>
                     </div>
                     <div style="font-size:13px; color:#B6C0CE; margin-bottom:10px;">
-                        <b style="color:#E6EDF3;">Lectura Táctica:</b> {html.escape(str(ev_m['Lectura Táctica']))}
+                        <b style="color:#E6EDF3;">Diagnóstico:</b> {html.escape(diag_m_txt)}
                     </div>
                     <div class="inv-kpi-grid" style="margin-bottom:6px;">
                         <div class="inv-kpi-card" style="padding:10px 12px;">
-                            <div class="inv-kpi-title">Entrada Sugerida (1D)</div>
-                            <div class="inv-kpi-value" style="font-size:18px; color:#93C5FD;">${ent_m:,.2f}</div>
-                            <div class="inv-kpi-sub">RSI {float(ev_m['RSI 14']):.1f} · Z {float(ev_m['Z-Score']):+.2f}σ</div>
+                            <div class="inv-kpi-title">Precio Actual / Entrada 1D</div>
+                            <div class="inv-kpi-value" style="font-size:18px; color:#93C5FD;">${px_act_m:,.2f}</div>
+                            <div class="inv-kpi-sub">Cierre 1D ${ent_m:,.2f} · RSI {float(ev_m['RSI 14']):.1f}</div>
                         </div>
                         <div class="inv-kpi-card" style="padding:10px 12px;">
                             <div class="inv-kpi-title">Stop Loss Técnico (-1R)</div>
@@ -1169,7 +1361,7 @@ with tab_radar:
             cb_m1, cb_m2 = st.columns([2.2, 1.0])
             with cb_m1:
                 st.caption(
-                    f"`{ult_tk_man}` ya quedó cargado en el **Inspector Técnico 1D** abajo y en la pestaña **Time Machine y Boleta**."
+                    f"`{ult_tk_man}` ya quedó disponible en la tabla del Radar y seleccionado en **`02 · Time Machine y Boleta`**."
                 )
             with cb_m2:
                 if st.button("Limpiar Búsquedas Manuales", key="btn_clear_man", use_container_width=True):
@@ -1194,40 +1386,6 @@ with tab_radar:
         m3.metric("En Tendencia", f"{n_tend}")
         m4.metric("Último Cierre 1D", fecha_ultima)
 
-        # Spotlight para activos con SEÑAL ACTIVA
-        df_senales_top = df_radar[df_radar["Prioridad"] <= 3]
-        if not df_senales_top.empty:
-            st.markdown("##### Oportunidades Prioritarias del Cierre")
-            n_cols_spot = min(len(df_senales_top), 3)
-            cols_spot = st.columns(n_cols_spot)
-            for idx_s, (_, row_s) in enumerate(df_senales_top.head(6).iterrows()):
-                tk_s = str(row_s["Ticker"])
-                var_s = float(row_s["Var 1D (%)"])
-                color_var = "#34D399" if var_s >= 0 else "#F87171"
-                est_inst = formatear_estado_institucional(str(row_s["Estado"]), int(row_s["Prioridad"]))
-                with cols_spot[idx_s % n_cols_spot]:
-                    md_html(
-                        f"""
-                        <div class="inv-spotlight">
-                            <div class="inv-spot-top">
-                                <span class="inv-spot-ticker">{tk_s}</span>
-                                <span class="inv-spot-price">${float(row_s['Cierre ($)']):,.2f} <span style="color:{color_var}; font-size:12px;">({var_s:+.2f}%)</span></span>
-                            </div>
-                            <div style="margin-bottom:8px;">{badge_html(est_inst, "pass")}</div>
-                            <div class="inv-spot-meta">
-                                <span style="color:#E6EDF3;">{html.escape(str(row_s['Lectura Táctica']))}</span><br>
-                                Sector: <b style="color:#CBD5E1;">{html.escape(str(row_s['Sector']))}</b><br>
-                                SL: <span class="mono" style="color:#FCA5A5;">${float(row_s['Stop Sugerido ($)']):,.2f}</span> ·
-                                TP1 (2R): <span class="mono" style="color:#6EE7B7; font-weight:700;">${float(row_s['TP1 2R ($)']):,.2f}</span> ·
-                                TP2 (3R): <span class="mono" style="color:#38BDF8;">${float(row_s['TP2 3R ($)']):,.2f}</span>
-                            </div>
-                        </div>
-                        """
-                    )
-                    if st.button(f"Auditar {tk_s} en Time Machine", key=f"spot_btn_{tk_s}", use_container_width=True):
-                        st.session_state["ticker_activo"] = tk_s
-                        st.toast(f"{tk_s} seleccionado. Abre la pestaña 'Time Machine y Boleta' para simular.")
-
         if filtro_vista == "Señales Activas y En Vigilancia":
             df_mostrar = df_radar[df_radar["Prioridad"] <= 4].copy()
         elif filtro_vista == "Solo Señales Activas":
@@ -1239,37 +1397,53 @@ with tab_radar:
         else:
             df_mostrar = df_radar.copy()
 
+        df_mostrar["Diagnóstico"] = [
+            construir_diagnostico_tabla(est, int(pri), lec)
+            for est, pri, lec in zip(
+                df_mostrar["Estado"],
+                df_mostrar["Prioridad"],
+                df_mostrar["Lectura Táctica"],
+            )
+        ]
         df_mostrar["Estado"] = [
-            formatear_estado_institucional(est, int(pri))
+            formatear_estado_corto(est, int(pri))
             for est, pri in zip(df_mostrar["Estado"], df_mostrar["Prioridad"])
         ]
         df_mostrar["Stop Loss ($)"] = df_mostrar["Stop Sugerido ($)"]
 
-        # Niveles operativos junto al Estado para lectura inmediata sin scroll horizontal
+        # Opción A: una sola columna limpia de Precio Actual ($) + Estado corto + explicación en Diagnóstico
         cols_tabla = [
             "Ticker",
             "Estado",
-            "Cierre ($)",
+            "Precio Actual ($)",
+            "Var 1D (%)",
             "Stop Loss ($)",
             "TP1 2R ($)",
             "TP2 3R ($)",
             "Dist. Stop (%)",
-            "Var 1D (%)",
             "RSI 14",
             "Z-Score",
-            "Lectura Táctica",
+            "Diagnóstico",
             "Sector",
         ]
 
+        fuente_px_txt = (
+            "Cotización en vivo Alpaca IEX (refresco 60s)"
+            if mercado_abierto
+            else f"Precio al cierre oficial NY ({fecha_ultima})"
+        )
         st.markdown("##### Panel General · Semáforo Técnico 1D")
         md_html(
-            """
-            <div style="display:flex; flex-wrap:wrap; gap:14px; font-size:12px; color:#8B949E; margin-bottom:8px;">
-                <span><b style="color:#34D399;">● SEÑAL ACTIVA:</b> Gatillo confirmado al cierre</span>
-                <span><b style="color:#FBBF24;">● EN VIGILANCIA:</b> Cerca de gatillo (&lt;2% EMAs o piso -1.5σ)</span>
-                <span><b style="color:#38BDF8;">● EN TENDENCIA:</b> Sobre 3 EMAs (esperar retroceso)</span>
-                <span><b style="color:#C084FC;">● ZONA EXTENDIDA:</b> Sobrecompra (+1.5σ, evitar FOMO)</span>
-                <span><b style="color:#6E7681;">● NEUTRO:</b> Bajo medias sin señal</span>
+            f"""
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; font-size:12px; color:#8B949E; margin-bottom:8px;">
+                <div style="display:flex; flex-wrap:wrap; gap:14px;">
+                    <span><b style="color:#34D399;">● SEÑAL ACTIVA:</b> Gatillo confirmado</span>
+                    <span><b style="color:#FBBF24;">● EN VIGILANCIA:</b> Cerca de gatillo</span>
+                    <span><b style="color:#38BDF8;">● EN TENDENCIA:</b> Sobre 3 EMAs</span>
+                    <span><b style="color:#C084FC;">● ZONA EXTENDIDA:</b> Sobrecompra (+1.5σ)</span>
+                    <span><b style="color:#6E7681;">● NEUTRO:</b> Sin señal</span>
+                </div>
+                <div style="color:#94A3B8;">Fuente precios: <b style="color:#E6EDF3;">{html.escape(fuente_px_txt)}</b></div>
             </div>
             """
         )
@@ -1282,15 +1456,15 @@ with tab_radar:
             column_config={
                 "Ticker": st.column_config.TextColumn("Ticker", width="small"),
                 "Estado": st.column_config.TextColumn("Estado", width="medium"),
-                "Cierre ($)": st.column_config.NumberColumn("Entrada Ref.", format="$%.2f"),
+                "Precio Actual ($)": st.column_config.NumberColumn("Precio Actual", format="$%.2f"),
+                "Var 1D (%)": st.column_config.NumberColumn("Var 1D", format="%+.2f%%"),
                 "Stop Loss ($)": st.column_config.NumberColumn("Stop Loss", format="$%.2f"),
                 "TP1 2R ($)": st.column_config.NumberColumn("TP1 (2R)", format="$%.2f"),
                 "TP2 3R ($)": st.column_config.NumberColumn("TP2 (3R)", format="$%.2f"),
                 "Dist. Stop (%)": st.column_config.NumberColumn("Riesgo %", format="-%.2f%%"),
-                "Var 1D (%)": st.column_config.NumberColumn("Var 1D", format="%+.2f%%"),
                 "RSI 14": st.column_config.NumberColumn("RSI", format="%.1f"),
                 "Z-Score": st.column_config.NumberColumn("Z-Score", format="%+.2f"),
-                "Lectura Táctica": st.column_config.TextColumn("Diagnóstico Explicativo", width="large"),
+                "Diagnóstico": st.column_config.TextColumn("Diagnóstico", width="large"),
                 "Sector": st.column_config.TextColumn("Sector", width="medium"),
             },
         )
@@ -1303,7 +1477,7 @@ with tab_radar:
             st.session_state["ticker_activo"] = opciones_tk[0]
 
         tk_sel = st.selectbox(
-            "Activo en inspección (sincronizado con Time Machine y Boleta)",
+            "Selecciona una acción para inspeccionar su gráfico diario (queda sincronizada con 02 · Time Machine y Boleta)",
             options=opciones_tk,
             index=opciones_tk.index(st.session_state["ticker_activo"]),
             key="sel_tk_radar",
@@ -1314,8 +1488,14 @@ with tab_radar:
         df_tk_sel = datos_1d[tk_sel]
         liq = calcular_liquidez_20d(df_tk_sel)
 
-        est_sel_clean = formatear_estado_institucional(str(fila_sel["Estado"]), int(fila_sel["Prioridad"]))
+        est_sel_clean = formatear_estado_corto(str(fila_sel["Estado"]), int(fila_sel["Prioridad"]))
+        diag_sel_clean = construir_diagnostico_tabla(
+            str(fila_sel["Estado"]),
+            int(fila_sel["Prioridad"]),
+            fila_sel["Lectura Táctica"],
+        )
         var_pill = variante_badge_prioridad(int(fila_sel["Prioridad"]))
+        px_vivo_sel = float(fila_sel["Precio Actual ($)"])
 
         col_chart, col_card = st.columns([2.35, 1.0])
         with col_chart:
@@ -1327,6 +1507,7 @@ with tab_radar:
                 tp2_3r=float(fila_sel["TP2 3R ($)"]),
                 entry_ref=float(fila_sel["Cierre ($)"]),
                 sombrear_zonas=True,
+                precio_vivo=px_vivo_sel if mercado_abierto else None,
             )
             st.plotly_chart(fig, use_container_width=True)
 
@@ -1342,9 +1523,10 @@ with tab_radar:
                         {badge_html(est_sel_clean, var_pill)}
                     </div>
                     <div style="font-size:12.5px; color:#B6C0CE; background:#101520; border-radius:8px; padding:8px 10px; margin-bottom:10px;">
-                        {html.escape(str(fila_sel['Lectura Táctica']))}
+                        {html.escape(diag_sel_clean)}
                     </div>
-                    <div class="inv-ticket-row"><span class="inv-ticket-key">Cierre 1D (Entrada)</span><span class="inv-ticket-val">${float(fila_sel['Cierre ($)']):,.2f}</span></div>
+                    <div class="inv-ticket-row"><span class="inv-ticket-key">Precio Actual</span><span class="inv-ticket-val" style="color:#F8FAFC; font-weight:700;">${px_vivo_sel:,.2f} ({float(fila_sel['Var 1D (%)']):+.2f}%)</span></div>
+                    <div class="inv-ticket-row"><span class="inv-ticket-key">Nivel Cierre 1D</span><span class="inv-ticket-val">${float(fila_sel['Cierre ($)']):,.2f}</span></div>
                     <div class="inv-ticket-row"><span class="inv-ticket-key">Modo A (Tendencia)</span><span class="inv-ticket-val">{html.escape(limpiar_texto_institucional(fila_sel['Modo A (EMAs)']))}</span></div>
                     <div class="inv-ticket-row"><span class="inv-ticket-key">Modo B (Regresión)</span><span class="inv-ticket-val">{html.escape(limpiar_texto_institucional(fila_sel['Modo B (Regresión)']))}</span></div>
                     <div class="inv-ticket-row"><span class="inv-ticket-key">RSI (14) / Z-Score</span><span class="inv-ticket-val">{float(fila_sel['RSI 14']):.1f} / {float(fila_sel['Z-Score']):+.2f}</span></div>
@@ -1355,14 +1537,14 @@ with tab_radar:
                 </div>
                 """
             )
-            st.caption("Pasa a la pestaña **Time Machine y Boleta** para simular las 10,000 rutas sobre TP1 y enviar a Alpaca.")
+            st.caption("Abre arriba **`02 · Time Machine y Boleta`** para auditar sus 10,000 trayectorias y preparar la orden.")
 
 # ==============================================================================
-# PESTAÑA 2: TIME MACHINE Y BOLETA (TP1 EN ALPACA + VISTA PREVIA GRÁFICA)
+# PESTAÑA 2: TIME MACHINE Y BOLETA (PRECIO ACTUAL VS. ENTRADA + TP1 ALPACA)
 # ==============================================================================
 with tab_boleta:
     if df_radar.empty:
-        st.warning("Escanea primero el Swingfolio 30 en la pestaña Radar.")
+        st.warning("Escanea primero el Swingfolio 30 en la pestaña 01 · Radar y Buscador.")
     else:
         opciones_tk = df_radar["Ticker"].tolist()
         tk_default = st.session_state.get("ticker_activo", opciones_tk[0])
@@ -1382,6 +1564,8 @@ with tab_boleta:
 
         fila_b = df_radar[df_radar["Ticker"] == tk_boleta].iloc[0]
         df_b = datos_1d[tk_boleta]
+        px_actual_b = float(fila_b["Precio Actual ($)"])
+        cierre_1d_b = float(fila_b["Cierre ($)"])
 
         with col_meta:
             meta_sel = st.selectbox(
@@ -1422,10 +1606,11 @@ with tab_boleta:
             entry_in = st.number_input(
                 "Precio de Entrada ($)",
                 min_value=0.05,
-                value=float(fila_b["Cierre ($)"]),
+                value=cierre_1d_b,
                 step=0.10,
                 format="%.2f",
                 key=f"entry_{tk_boleta}",
+                help=f"Precio Actual: ${px_actual_b:,.2f} | Cierre Señal 1D: ${cierre_1d_b:,.2f}",
             )
         with p2:
             stop_in = st.number_input(
@@ -1461,6 +1646,26 @@ with tab_boleta:
             )
 
         es_orden_limit = tipo_orden.startswith("Limit")
+        desv_actual_vs_ent = ((px_actual_b - entry_in) / entry_in * 100.0) if entry_in > 0 else 0.0
+        color_desv = "#FBBF24" if abs(desv_actual_vs_ent) >= 1.2 else "#34D399"
+
+        # Cinta comparativa: Precio Actual de Mercado vs. Nivel de Entrada configurado
+        est_boleta_corto = formatear_estado_corto(estado_b, int(fila_b["Prioridad"]))
+        diag_boleta_txt = construir_diagnostico_tabla(estado_b, int(fila_b["Prioridad"]), fila_b["Lectura Táctica"])
+        ratio_preview = round((tp_in - entry_in) / max(0.01, entry_in - stop_in), 2)
+
+        md_html(
+            f"""
+            <div style="background:#111723; border:1px solid #252E42; border-radius:9px; padding:10px 14px; margin:4px 0 12px 0; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; font-size:13px;">
+                <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+                    {badge_html(est_boleta_corto, variante_badge_prioridad(int(fila_b['Prioridad'])))}
+                    <span style="color:#8B949E;">Precio Actual: <b class="mono" style="color:#F8FAFC;">${px_actual_b:,.2f}</b> <span class="mono" style="color:{color_desv};">({desv_actual_vs_ent:+.2f}% vs. tu entrada)</span></span>
+                    <span style="color:#8B949E;">Ratio: <b class="mono" style="color:#26A69A;">{ratio_preview:.2f}R</b></span>
+                </div>
+                <div style="color:#B6C0CE; font-size:12.5px;">{html.escape(diag_boleta_txt)}</div>
+            </div>
+            """
+        )
 
         with st.expander("📈 Ver Gráfico 1D de Preparación con tus niveles (Entrada / SL / TP1 / TP2)", expanded=False):
             fig_prep = construir_grafico_1d(
@@ -1472,6 +1677,7 @@ with tab_boleta:
                 entry_ref=entry_in,
                 n_velas=75,
                 sombrear_zonas=True,
+                precio_vivo=px_actual_b if mercado_abierto else None,
                 titulo_custom=f"{tk_boleta} · Mapa Visual de la Boleta (Últimas 75 sesiones 1D)",
             )
             st.plotly_chart(fig_prep, use_container_width=True)
@@ -1486,9 +1692,6 @@ with tab_boleta:
         )
         tm_cache: Dict[Any, Dict[str, Any]] = st.session_state.get("tm_cache", {})
 
-        est_boleta_inst = formatear_estado_institucional(estado_b, int(fila_b["Prioridad"]))
-        ratio_preview = round((tp_in - entry_in) / max(0.01, entry_in - stop_in), 2)
-
         col_run, col_hint = st.columns([1.5, 2.5])
         with col_run:
             correr_tm = st.button(
@@ -1500,10 +1703,9 @@ with tab_boleta:
             md_html(
                 f"""
                 <div style="padding-top: 6px; font-size: 13px; color: #8B949E;">
-                    Estado: <b style="color:#E6EDF3;">{html.escape(est_boleta_inst)}</b> ·
-                    Ratio seleccionado: <span class="mono" style="color:#26A69A; font-weight:700;">{ratio_preview:.2f}R</span> ·
-                    Ref. TP1 (2R): <span class="mono" style="color:#6EE7B7;">${tp1_calc:,.2f}</span> ·
-                    Ref. TP2 (3R): <span class="mono" style="color:#38BDF8;">${tp2_calc:,.2f}</span>
+                    Referencias calculadas sobre tu entrada (${entry_in:,.2f}) ➔
+                    TP1 (2R): <span class="mono" style="color:#6EE7B7; font-weight:600;">${tp1_calc:,.2f}</span> ·
+                    TP2 (3R): <span class="mono" style="color:#38BDF8;">${tp2_calc:,.2f}</span>
                 </div>
                 """
             )
@@ -1618,6 +1820,7 @@ with tab_boleta:
             tp2_bol_usd = round(bol["qty_entera"] * max(0.0, tp2_calc - bol["entry_price"]), 2)
             render_boleta_bracket_html(
                 bol=bol,
+                precio_actual_mkt=px_actual_b,
                 es_tp1=es_tp1,
                 es_orden_limit=es_orden_limit,
                 tp2_calc=tp2_calc,
@@ -1656,7 +1859,7 @@ with tab_boleta:
                         st.success(
                             f"Orden Bracket GTC aceptada por Alpaca Paper "
                             f"(ID: `{resp_orden.get('id', 'N/A')}` · Estado: `{resp_orden.get('status', 'N/A')}`). "
-                            f"Abre la pestaña **Seguimiento en Vivo** para monitorear su gráfico."
+                            f"Abre **`03 · Seguimiento en Vivo`** para monitorear su gráfico."
                         )
                     except Exception as err_ord:
                         st.error(f"Alpaca rechazó la orden: {err_ord}")
@@ -1668,6 +1871,7 @@ with tab_cuenta:
     col_ref, col_inf = st.columns([1.25, 2.75])
     with col_ref:
         if st.button("Actualizar Estado de Alpaca", type="primary", use_container_width=True):
+            obtener_cotizaciones_alpaca_iex.clear()
             st.rerun()
     with col_inf:
         md_html(
@@ -1750,7 +1954,9 @@ with tab_cuenta:
         df_ref_o = datos_1d.get(tk_o)
         if df_ref_o is None or df_ref_o.empty:
             df_ref_o = cargar_ticker_individual_1d(tk_o)
-        px_ref_o = float(df_ref_o["Close"].iloc[-1]) if df_ref_o is not None and not df_ref_o.empty else (lim_o or 0.0)
+        cierre_ref_o = float(df_ref_o["Close"].iloc[-1]) if df_ref_o is not None and not df_ref_o.empty else (lim_o or 0.0)
+        snap_o = cotizaciones_vivo.get(tk_o)
+        px_ref_o = float(snap_o["precio"]) if (mercado_abierto and snap_o and snap_o.get("precio")) else cierre_ref_o
         ent_ref_o = lim_o if lim_o else px_ref_o
 
         etiqueta_o = f"⏳ EN COLA ({o.get('status', 'new')}) · {tk_o} ({int(qty_o) if qty_o % 1 == 0 else qty_o} acc. @ ${ent_ref_o:,.2f})"
@@ -1851,8 +2057,8 @@ with tab_cuenta:
     else:
         st.info(
             "No tienes posiciones abiertas ni órdenes pendientes en Alpaca en este momento. "
-            "En cuanto envíes una orden Bracket desde la pestaña **Time Machine y Boleta**, aquí aparecerá automáticamente su gráfico 1D de seguimiento en vivo y su barra de progreso hacia TP1. "
-            "(Para revisar gráficamente tus operaciones ya finalizadas como KO o AAPL, abre la pestaña **Bitácora y Replay**)."
+            "En cuanto envíes una orden Bracket desde **`02 · Time Machine y Boleta`**, aquí aparecerá automáticamente su gráfico 1D de seguimiento en vivo y su barra de progreso hacia TP1. "
+            "(Para revisar gráficamente tus operaciones ya finalizadas como KO o AAPL, abre **`04 · Bitácora y Replay`**)."
         )
 
     st.divider()
@@ -1924,6 +2130,8 @@ with tab_cuenta:
             tp_p = niveles["tp_price"]
             oid = str(o.get("id", ""))
             tk_o = str(o.get("symbol", "")).upper()
+            snap_ord = cotizaciones_vivo.get(tk_o)
+            px_ord_act = float(snap_ord["precio"]) if (snap_ord and snap_ord.get("precio")) else None
 
             filas_ord.append(
                 {
@@ -1931,6 +2139,7 @@ with tab_cuenta:
                     "Lado": str(o.get("side", "")).upper(),
                     "Tipo": str(o.get("type", "")).upper(),
                     "Cant.": o.get("qty"),
+                    "Precio Actual ($)": px_ord_act,
                     "Entrada ($)": lim_p,
                     "Stop Loss ($)": sl_p,
                     "Take Profit ($)": tp_p,
@@ -1948,6 +2157,7 @@ with tab_cuenta:
             use_container_width=True,
             hide_index=True,
             column_config={
+                "Precio Actual ($)": st.column_config.NumberColumn(format="$%.2f"),
                 "Entrada ($)": st.column_config.NumberColumn(format="$%.2f"),
                 "Stop Loss ($)": st.column_config.NumberColumn(format="$%.2f"),
                 "Take Profit ($)": st.column_config.NumberColumn(format="$%.2f"),
