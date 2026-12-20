@@ -106,13 +106,12 @@ def md_html(raw_html: str) -> None:
 
 
 def inyectar_estilos_navegacion_pro() -> None:
-    """Estiliza la barra principal de 5 estaciones (compatible con todas las versiones de Streamlit)."""
+    """Estiliza la barra principal de 5 estaciones cubriendo todos los selectores DOM de Streamlit."""
     md_html(
         """
         <style>
-        .stTabs [data-baseweb="tab-list"],
-        div[data-testid="stTabs"] [data-baseweb="tab-list"],
-        div[role="tablist"] {
+        [data-baseweb="tab-list"],
+        [role="tablist"] {
             display: flex !important;
             flex-wrap: wrap !important;
             width: 100% !important;
@@ -124,15 +123,16 @@ def inyectar_estilos_navegacion_pro() -> None:
             margin: 6px 0 18px 0 !important;
             box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35) !important;
         }
-        .stTabs button[data-baseweb="tab"],
-        div[data-testid="stTabs"] button[data-baseweb="tab"],
-        div[role="tablist"] button[role="tab"] {
-            flex: 1 1 185px !important;
+        [data-baseweb="tab-list"] > button,
+        [data-baseweb="tab-list"] [role="tab"],
+        button[data-testid="stTab"],
+        [data-baseweb="tab"] {
+            flex: 1 1 180px !important;
             justify-content: center !important;
             align-items: center !important;
-            min-height: 48px !important;
+            min-height: 46px !important;
             height: auto !important;
-            padding: 11px 16px !important;
+            padding: 10px 14px !important;
             border-radius: 9px !important;
             background: #171E2E !important;
             border: 1px solid #2A354B !important;
@@ -140,36 +140,36 @@ def inyectar_estilos_navegacion_pro() -> None:
             margin: 0 !important;
             transition: all 0.16s ease-in-out !important;
         }
-        .stTabs button[data-baseweb="tab"] p,
-        .stTabs button[data-baseweb="tab"] span,
-        .stTabs button[data-baseweb="tab"] div,
-        div[role="tablist"] button[role="tab"] p,
-        div[role="tablist"] button[role="tab"] span,
-        div[role="tablist"] button[role="tab"] div {
-            font-size: 15.5px !important;
+        [data-baseweb="tab-list"] > button *,
+        [data-baseweb="tab-list"] [role="tab"] *,
+        button[data-testid="stTab"] *,
+        [data-baseweb="tab"] * {
+            font-size: 15px !important;
             font-weight: 700 !important;
             letter-spacing: 0.01em !important;
             line-height: 1.25 !important;
             color: inherit !important;
             margin: 0 !important;
         }
-        .stTabs button[data-baseweb="tab"]:hover,
-        div[role="tablist"] button[role="tab"]:hover {
+        [data-baseweb="tab-list"] > button:hover,
+        [data-baseweb="tab-list"] [role="tab"]:hover,
+        button[data-testid="stTab"]:hover,
+        [data-baseweb="tab"]:hover {
             background: #202A3F !important;
             color: #F0F6FC !important;
             border-color: #3E4F6E !important;
         }
-        .stTabs button[data-baseweb="tab"][aria-selected="true"],
-        div[role="tablist"] button[role="tab"][aria-selected="true"] {
+        [data-baseweb="tab-list"] > button[aria-selected="true"],
+        [data-baseweb="tab-list"] [role="tab"][aria-selected="true"],
+        button[data-testid="stTab"][aria-selected="true"],
+        [data-baseweb="tab"][aria-selected="true"] {
             background: linear-gradient(135deg, rgba(38, 166, 154, 0.30) 0%, rgba(16, 185, 129, 0.18) 100%) !important;
             color: #FFFFFF !important;
             border: 1.5px solid #26A69A !important;
             box-shadow: 0 0 16px rgba(38, 166, 154, 0.30), inset 0 -3px 0 #26A69A !important;
         }
-        .stTabs [data-baseweb="tab-highlight"],
-        .stTabs [data-baseweb="tab-border"],
-        div[data-testid="stTabs"] [data-baseweb="tab-highlight"],
-        div[data-testid="stTabs"] [data-baseweb="tab-border"] {
+        [data-baseweb="tab-highlight"],
+        [data-baseweb="tab-border"] {
             display: none !important;
         }
         button[kind="primary"],
@@ -275,6 +275,108 @@ def clasificar_veredicto_html(veredicto_raw: str) -> str:
     else:
         variante = "pass"
     return badge_html(html.escape(limpio), variante)
+
+
+def render_cuadro_explicativo_senales_html(df_radar: pd.DataFrame, mercado_abierto: bool) -> None:
+    """Renderiza debajo de la tabla del Radar la guía visual de los 5 estados del Semáforo 1D y columnas clave."""
+    n_activa = int((df_radar["Prioridad"] <= 3).sum()) if not df_radar.empty else 0
+    n_vig = int((df_radar["Prioridad"] == 4).sum()) if not df_radar.empty else 0
+    n_tend = int((df_radar["Prioridad"] == 6).sum()) if not df_radar.empty else 0
+    n_ext = int((df_radar["Prioridad"] == 5).sum()) if not df_radar.empty else 0
+    n_neu = int((df_radar["Prioridad"] >= 7).sum()) if not df_radar.empty else 0
+
+    estados_guia = [
+        {
+            "titulo": "SEÑAL ACTIVA",
+            "sub": "Gatillo confirmado al cierre",
+            "conteo": n_activa,
+            "color": "#34D399",
+            "bg_pill": "rgba(16, 185, 129, 0.15)",
+            "borde": "rgba(52, 211, 153, 0.36)",
+            "condicion": "La última vela diaria cerró superando las 3 medias (EMA 8, 21 y 50) o confirmó un giro alcista desde la banda de descuento estadístico (Z-Score ≤ -1.5σ).",
+            "accion": "Pasar a 02 · Análisis y Ejecución y auditar su viabilidad estadística.",
+        },
+        {
+            "titulo": "EN VIGILANCIA",
+            "sub": "Cerca de activar gatillo",
+            "conteo": n_vig,
+            "color": "#FBBF24",
+            "bg_pill": "rgba(245, 158, 11, 0.14)",
+            "borde": "rgba(251, 191, 36, 0.34)",
+            "condicion": "El precio se comprime a menos de 2% de romper las 3 EMAs al alza, o ya entró en piso estadístico (≤ -1.5σ) pero aún no dibuja vela de giro.",
+            "accion": "Mantener en observación y esperar confirmación al próximo cierre 1D.",
+        },
+        {
+            "titulo": "EN TENDENCIA",
+            "sub": "Impulso sobre 3 EMAs",
+            "conteo": n_tend,
+            "color": "#38BDF8",
+            "bg_pill": "rgba(56, 189, 248, 0.14)",
+            "borde": "rgba(56, 189, 248, 0.32)",
+            "condicion": "La acción ya sostiene estructura alcista por encima de EMA 8, 21 y 50 desde sesiones anteriores, sin presentar todavía sobrecompra extrema.",
+            "accion": "No perseguir el precio arriba; esperar un retroceso hacia medias.",
+        },
+        {
+            "titulo": "ZONA EXTENDIDA",
+            "sub": "Sobrecompra (+1.5σ)",
+            "conteo": n_ext,
+            "color": "#C084FC",
+            "bg_pill": "rgba(192, 132, 252, 0.14)",
+            "borde": "rgba(192, 132, 252, 0.32)",
+            "condicion": "Cotiza en el techo estadístico de su canal de 100 sesiones (Z-Score ≥ +1.5σ), alejada de su valor medio y expuesta a toma de ganancias.",
+            "accion": "Evitar nuevas compras (filtro Anti-FOMO); riesgo alto de pausa o ajuste.",
+        },
+        {
+            "titulo": "NEUTRO",
+            "sub": "Sin señal operativa",
+            "conteo": n_neu,
+            "color": "#8B949E",
+            "bg_pill": "rgba(139, 148, 158, 0.13)",
+            "borde": "#263042",
+            "condicion": "Opera por debajo de sus medias móviles sin compresión cercana ni agotamiento vendedor estadístico que respalde una entrada.",
+            "accion": "Descartar por ahora y preservar capital para candidatos activos.",
+        },
+    ]
+
+    tarjetas_html: List[str] = []
+    for item in estados_guia:
+        lbl_act = "activo" if item["conteo"] == 1 else "activos"
+        tarjetas_html.append(
+            f'<div style="background:#131926;border:1px solid {item["borde"]};border-top:3px solid {item["color"]};border-radius:10px;padding:13px 14px;display:flex;flex-direction:column;justify-content:space-between;gap:10px;">'
+            f'<div>'
+            f'<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">'
+            f'<span style="display:inline-block;padding:3px 9px;border-radius:6px;background:{item["bg_pill"]};color:{item["color"]};font-size:11px;font-weight:800;letter-spacing:0.04em;">● {html.escape(item["titulo"])}</span>'
+            f'<span class="mono" style="font-size:11px;color:#94A3B8;font-weight:600;">{item["conteo"]} {lbl_act}</span>'
+            f'</div>'
+            f'<div style="font-size:12.5px;font-weight:700;color:#E6EDF3;margin-bottom:5px;">{html.escape(item["sub"])}</div>'
+            f'<div style="font-size:12px;color:#94A3B8;line-height:1.48;">{html.escape(item["condicion"])}</div>'
+            f'</div>'
+            f'<div style="background:#0E131D;border:1px solid #1E2738;border-radius:7px;padding:8px 10px;font-size:11.5px;color:#CBD5E1;line-height:1.4;">'
+            f'<b style="color:{item["color"]};">Acción:</b> {html.escape(item["accion"])}'
+            f'</div>'
+            f'</div>'
+        )
+
+    nota_precios = (
+        "Con Nueva York abierto, Precio Actual se actualiza cada 60s vía Alpaca IEX mientras Entrada 1D mantiene fijo el nivel técnico del cierre diario."
+        if mercado_abierto
+        else "Con Nueva York cerrado, Precio Actual y Entrada 1D coinciden en el último cierre oficial; al abrir la sesión el lunes, Precio Actual fluctuará en vivo para mostrar si el activo sigue en zona de entrada."
+    )
+
+    panel = (
+        '<div style="margin-top:16px;background:#0F141F;border:1px solid #222C3F;border-radius:12px;padding:16px 18px;">'
+        '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">'
+        '<div style="font-size:14.5px;font-weight:700;color:#F0F6FC;">Guía de Interpretación · Semáforo Técnico 1D</div>'
+        '<div style="font-size:12px;color:#8B949E;">Flujo operativo: 01 Filtrar estado en Radar ➔ 02 Validar Monte Carlo y enviar orden Bracket en Análisis y Ejecución</div>'
+        '</div>'
+        f'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;">{"".join(tarjetas_html)}</div>'
+        '<div style="margin-top:12px;padding-top:11px;border-top:1px solid #1D2636;display:flex;flex-wrap:wrap;gap:16px;font-size:12px;color:#94A3B8;line-height:1.45;">'
+        f'<span><b style="color:#93C5FD;">Precio Actual vs. Entrada 1D:</b> {html.escape(nota_precios)}</span>'
+        '<span><b style="color:#6EE7B7;">TP1 (2R):</b> Objetivo automático enviado en tu orden Bracket a Alpaca Paper · <b style="color:#38BDF8;">TP2 (3R):</b> Meta extendida de referencia · <b style="color:#FCA5A5;">Stop Loss (-1R):</b> Salida máxima protegida al 0.30% de tu capital.</span>'
+        '</div>'
+        '</div>'
+    )
+    md_html(panel)
 
 
 def ajustar_auditoria_orden(
@@ -1274,7 +1376,7 @@ tab_radar, tab_boleta, tab_cuenta, tab_bitacora, tab_metodologia = st.tabs(
 )
 
 # ==============================================================================
-# PESTAÑA 1: RADAR SWINGFOLIO 30 + BUSCADOR MANUAL LIBRE (SIN GRÁFICO DUPLICADO)
+# PESTAÑA 1: RADAR SWINGFOLIO 30 + BUSCADOR MANUAL + GUÍA DE SEÑALES
 # ==============================================================================
 with tab_radar:
     col_btn1, col_btn2, col_flt = st.columns([1.35, 0.95, 1.7])
@@ -1518,7 +1620,6 @@ with tab_radar:
         ]
         df_mostrar["Stop Loss ($)"] = df_mostrar["Stop Sugerido ($)"]
 
-        # Orden definitivo: Empresa junto al Ticker, Precio Actual + Entrada 1D, y Diagnóstico al cierre
         cols_tabla = [
             "Ticker",
             "Empresa",
@@ -1541,18 +1642,11 @@ with tab_radar:
             if mercado_abierto
             else f"Precio al cierre oficial NY ({fecha_ultima})"
         )
-        st.markdown("##### Panel General · Semáforo Técnico 1D")
         md_html(
             f"""
-            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; font-size:12px; color:#8B949E; margin-bottom:8px;">
-                <div style="display:flex; flex-wrap:wrap; gap:14px;">
-                    <span><b style="color:#34D399;">● SEÑAL ACTIVA:</b> Gatillo confirmado</span>
-                    <span><b style="color:#FBBF24;">● EN VIGILANCIA:</b> Cerca de gatillo</span>
-                    <span><b style="color:#38BDF8;">● EN TENDENCIA:</b> Sobre 3 EMAs</span>
-                    <span><b style="color:#C084FC;">● ZONA EXTENDIDA:</b> Sobrecompra (+1.5σ)</span>
-                    <span><b style="color:#6E7681;">● NEUTRO:</b> Sin señal</span>
-                </div>
-                <div style="color:#94A3B8;">Fuente precios: <b style="color:#E6EDF3;">{html.escape(fuente_px_txt)}</b></div>
+            <div style="display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:10px; margin:6px 0 8px 0;">
+                <div style="font-size:16px; font-weight:700; color:#E6EDF3;">Panel General · Semáforo Técnico 1D</div>
+                <div style="font-size:12px; color:#94A3B8;">Fuente precios: <b style="color:#E6EDF3;">{html.escape(fuente_px_txt)}</b></div>
             </div>
             """
         )
@@ -1580,9 +1674,9 @@ with tab_radar:
                 "Diagnóstico": st.column_config.TextColumn("Diagnóstico", width="large"),
             },
         )
-        st.caption(
-            "Para inspeccionar el gráfico diario 1D, ejecutar la proyección de Monte Carlo y preparar la orden en Alpaca, abre **`02 · Análisis y Ejecución`**."
-        )
+
+        # Cuadro explicativo institucional de las 5 señales del Semáforo 1D
+        render_cuadro_explicativo_senales_html(df_radar=df_radar, mercado_abierto=mercado_abierto)
 
 # ==============================================================================
 # PESTAÑA 2: ANÁLISIS Y EJECUCIÓN (GRÁFICO 1D + MONTE CARLO + BOLETA ALPACA)
