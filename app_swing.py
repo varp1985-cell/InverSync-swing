@@ -31,7 +31,6 @@ from ui.theme import (
     aplicar_tema_institucional,
     badge_html,
     render_cabecera_ejecutiva,
-    render_pestana_metodologia,
 )
 
 # Recarga en caliente si Streamlit Cloud mantenía en memoria una versión previa de signals_1d
@@ -341,20 +340,72 @@ def formatear_estado_corto(estado_raw: str, prioridad: int) -> str:
     return "NEUTRO"
 
 
-def construir_diagnostico_tabla(estado_raw: str, prioridad: int, lectura_raw: Any) -> str:
-    """Concentra el detalle completo del patrón únicamente en la columna Diagnóstico."""
-    base = limpiar_texto_institucional(lectura_raw)
+def construir_diagnostico_claro(
+    estado_raw: str,
+    prioridad: int,
+    z_score: float,
+    rsi: float,
+    dist_stop_pct: float,
+    riesgo_accion: float,
+    riesgo_presupuesto_1r: float,
+) -> str:
+    """Traduce la condición técnica a español claro: [Qué hizo el precio hoy] · [Qué hacer]."""
     txt = str(estado_raw or "").upper()
-    if prioridad == 1 or "DOBLE" in txt:
-        pref = "Confluencia (EMAs + Piso -1.5σ)"
-        return base if "confluencia" in base.lower() else f"{pref} · {base}"
-    if prioridad == 2 or ("GATILLO" in txt and "EMA" in txt):
-        pref = "Tendencia EMA"
-        return base if base.lower().startswith("tendencia ema") else f"{pref} · {base}"
-    if prioridad == 3 or "CICLO" in txt or "ROJA" in txt:
-        pref = "Reversión (-1.5σ)"
-        return base if base.lower().startswith("reversión") else f"{pref} · {base}"
-    return base
+    supera_cupo_1r = (riesgo_presupuesto_1r > 0) and (riesgo_accion > riesgo_presupuesto_1r)
+    stop_amplio = dist_stop_pct >= 8.0
+
+    if prioridad <= 3 or "GATILLO" in txt or "SEÑAL ACTIVA" in txt:
+        if prioridad == 1 or "DOBLE" in txt:
+            if supera_cupo_1r:
+                return "Doble confirmación, pero 1 acción supera tu cupo 1R · Verificar en Estación 02"
+            if stop_amplio:
+                return "Doble confirmación con Stop amplio · Verificar cupo 1R en Estación 02"
+            return "Doble confirmación (rebote + tendencia) · Prioridad de análisis"
+
+        if prioridad == 2 or "EMA" in txt:
+            if supera_cupo_1r:
+                return "Retomó fuerza, pero 1 acción supera tu cupo 1R · Verificar en Estación 02"
+            if stop_amplio:
+                return "Retomó fuerza, pero exige Stop amplio · Verificar cupo 1R"
+            return "Retomó fuerza alcista hoy · Auditar compra en Estación 02"
+
+        # Prioridad 3: Rebote desde zona de descuento estadístico
+        if supera_cupo_1r:
+            return "Rebotando en piso, pero 1 acción supera tu cupo 1R · Verificar en Estación 02"
+        if stop_amplio:
+            return "Rebotando desde precio barato con Stop amplio · Verificar cupo 1R"
+        return "Rebotando desde precio barato · Auditar rebote en Estación 02"
+
+    if prioridad == 4 or "PREPARAC" in txt or "VIGILANCIA" in txt:
+        if z_score <= -1.5:
+            return "En zona barata pero aún cayendo · Esperar un día en verde"
+        return "A punto de recuperar tendencia · Esperar próximo cierre"
+
+    if prioridad == 5 or "VERDE" in txt or "EXTENDIDA" in txt:
+        return "Precio muy estirado a corto plazo · Evitar comprar caro"
+
+    if prioridad == 6 or "TENDENCIA" in txt:
+        if rsi >= 70.0:
+            return "Subiendo fuerte pero acelerada · Esperar descanso para entrar"
+        return "Subiendo con fuerza (ya arrancó) · Esperar descanso para entrar"
+
+    return "Tendencia débil por ahora · Dejar pasar"
+
+
+def construir_diagnostico_fila(fila: Any, riesgo_presupuesto_1r: float) -> str:
+    """Extrae los indicadores de una fila del Radar y devuelve su diagnóstico claro."""
+    cierre_v = float(fila.get("Cierre ($)", 0.0) or 0.0)
+    stop_v = float(fila.get("Stop Sugerido ($)", 0.0) or 0.0)
+    riesgo_acc = max(0.0, round(cierre_v - stop_v, 2))
+    return construir_diagnostico_claro(
+        estado_raw=str(fila.get("Estado", "")),
+        prioridad=int(fila.get("Prioridad", 7)),
+        z_score=float(fila.get("Z-Score", 0.0) or 0.0),
+        rsi=float(fila.get("RSI 14", 50.0) or 50.0),
+        dist_stop_pct=abs(float(fila.get("Dist. Stop (%)", 0.0) or 0.0)),
+        riesgo_accion=riesgo_acc,
+        riesgo_presupuesto_1r=riesgo_presupuesto_1r,
+    )
 
 
 def variante_badge_prioridad(prioridad: int) -> str:
@@ -402,53 +453,53 @@ def render_cuadro_explicativo_senales_html(df_radar: pd.DataFrame, mercado_abier
     estados_guia = [
         {
             "titulo": "SEÑAL ACTIVA",
-            "sub": "Gatillo confirmado al cierre",
+            "sub": "Oportunidad lista para auditar",
             "conteo": n_activa,
             "color": "#34D399",
             "bg_pill": "rgba(16, 185, 129, 0.15)",
             "borde": "rgba(52, 211, 153, 0.36)",
-            "condicion": "La última vela diaria cerró superando las 3 medias (EMA 8, 21 y 50) o confirmó un giro alcista desde la banda de descuento estadístico (Z-Score ≤ -1.5σ).",
+            "condicion": "Hoy retomó fuerza alcista superando sus 3 medias móviles o empezó a rebotar desde una zona de precio estadísticamente barato.",
             "accion": "Pasar a 02 · Análisis y Ejecución y auditar su viabilidad estadística.",
         },
         {
             "titulo": "EN VIGILANCIA",
-            "sub": "Cerca de activar gatillo",
+            "sub": "Preparando posible entrada",
             "conteo": n_vig,
             "color": "#FBBF24",
             "bg_pill": "rgba(245, 158, 11, 0.14)",
             "borde": "rgba(251, 191, 36, 0.34)",
-            "condicion": "El precio se comprime a menos de 2% de romper las 3 EMAs al alza, o ya entró en piso estadístico (≤ -1.5σ) pero aún no dibuja vela de giro.",
-            "accion": "Mantener en observación y esperar confirmación al próximo cierre 1D.",
+            "condicion": "Está muy cerca de recuperar tendencia (a menos de 2%) o ya cayó a zona barata pero todavía no muestra un día de freno comprador.",
+            "accion": "No adelantarse; esperar confirmación al próximo cierre diario.",
         },
         {
             "titulo": "EN TENDENCIA",
-            "sub": "Impulso sobre 3 EMAs",
+            "sub": "Subiendo desde días previos",
             "conteo": n_tend,
             "color": "#38BDF8",
             "bg_pill": "rgba(56, 189, 248, 0.14)",
             "borde": "rgba(56, 189, 248, 0.32)",
-            "condicion": "La acción ya sostiene estructura alcista por encima de EMA 8, 21 y 50 desde sesiones anteriores, sin presentar todavía sobrecompra extrema.",
-            "accion": "No perseguir el precio arriba; esperar un retroceso hacia medias.",
+            "condicion": "Mantiene trayectoria alcista sana sobre sus medias móviles, pero el punto inicial de entrada ya pasó en sesiones anteriores.",
+            "accion": "No perseguir arriba; esperar un descanso del precio para entrar.",
         },
         {
             "titulo": "ZONA EXTENDIDA",
-            "sub": "Sobrecompra (+1.5σ)",
+            "sub": "Precio muy estirado (+1.5σ)",
             "conteo": n_ext,
             "color": "#C084FC",
             "bg_pill": "rgba(192, 132, 252, 0.14)",
             "borde": "rgba(192, 132, 252, 0.32)",
-            "condicion": "Cotiza en el techo estadístico de su canal de 100 sesiones (Z-Score ≥ +1.5σ), alejada de su valor medio y expuesta a toma de ganancias.",
-            "accion": "Evitar nuevas compras (filtro Anti-FOMO); riesgo alto de pausa o ajuste.",
+            "condicion": "Subió demasiado rápido hasta el techo de su canal de 5 meses, quedando expuesta a una pausa o toma de ganancias.",
+            "accion": "Evitar compras nuevas para no pagar sobreprecio (filtro Anti-FOMO).",
         },
         {
             "titulo": "NEUTRO",
-            "sub": "Sin señal operativa",
+            "sub": "Tendencia débil sin señal",
             "conteo": n_neu,
             "color": "#8B949E",
             "bg_pill": "rgba(139, 148, 158, 0.13)",
             "borde": "#263042",
-            "condicion": "Opera por debajo de sus medias móviles sin compresión cercana ni agotamiento vendedor estadístico que respalde una entrada.",
-            "accion": "Descartar por ahora y preservar capital para candidatos activos.",
+            "condicion": "Cotiza debajo de sus medias de referencia y tampoco está lo bastante barata para justificar una búsqueda de rebote.",
+            "accion": "Dejar pasar por ahora y reservar capital para mejores candidatas.",
         },
     ]
 
@@ -480,17 +531,268 @@ def render_cuadro_explicativo_senales_html(df_radar: pd.DataFrame, mercado_abier
     panel = (
         '<div style="margin-top:16px;background:#0F141F;border:1px solid #222C3F;border-radius:12px;padding:16px 18px;">'
         '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">'
-        '<div style="font-size:14.5px;font-weight:700;color:#F0F6FC;">Guía de Interpretación · Semáforo Técnico 1D</div>'
-        '<div style="font-size:12px;color:#8B949E;">Flujo operativo: 01 Filtrar estado en Radar ➔ 02 Validar Monte Carlo y enviar orden Bracket en Análisis y Ejecución</div>'
+        '<div style="font-size:14.5px;font-weight:700;color:#F0F6FC;">Guía Rápida · Estados del Semáforo Técnico 1D</div>'
+        '<div style="font-size:12px;color:#8B949E;">Para profundizar en cada columna (Riesgo %, RSI, Z-Score), consulta 05 · Metodología</div>'
         '</div>'
         f'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;">{"".join(tarjetas_html)}</div>'
         '<div style="margin-top:12px;padding-top:11px;border-top:1px solid #1D2636;display:flex;flex-wrap:wrap;gap:16px;font-size:12px;color:#94A3B8;line-height:1.45;">'
         f'<span><b style="color:#93C5FD;">Precio Actual vs. Entrada 1D:</b> {html.escape(nota_precios)}</span>'
-        '<span><b style="color:#6EE7B7;">TP1 (2R):</b> Objetivo automático enviado en tu orden Bracket a Alpaca Paper · <b style="color:#38BDF8;">TP2 (3R):</b> Meta extendida de referencia · <b style="color:#FCA5A5;">Stop Loss (-1R):</b> Salida máxima protegida al 0.30% de tu capital.</span>'
+        '<span><b style="color:#6EE7B7;">TP1 (2R):</b> Objetivo automático enviado en tu orden Bracket a Alpaca Paper · <b style="color:#38BDF8;">TP2 (3R):</b> Meta extendida de referencia · <b style="color:#FCA5A5;">Stop Loss (-1R):</b> Salida protegida bajo tu presupuesto por operación.</span>'
         '</div>'
         '</div>'
     )
     md_html(panel)
+
+
+def render_estacion_metodologia_pro(equity: float, riesgo_pct: float, riesgo_usd: float) -> None:
+    """Renderiza la Estación 05 · Metodología con el diccionario completo de la tabla, TP1 (2R) y Monte Carlo."""
+    meta_tp1_usd = round(riesgo_usd * 2.0, 2)
+    meta_tp2_usd = round(riesgo_usd * 3.0, 2)
+    ej_acc_corto = max(1, math.floor(riesgo_usd / 5.0))
+    ej_loss_corto = round(ej_acc_corto * 5.0, 2)
+    ej_gain_corto = round(ej_acc_corto * 10.0, 2)
+
+    # Cabecera general de la estación educativa
+    md_html(
+        f"""
+        <div style="background:linear-gradient(135deg,#121928 0%,#0E1420 100%);border:1px solid #26334D;border-left:4px solid #2563EB;border-radius:12px;padding:18px 22px;margin-bottom:18px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+                <div>
+                    <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.07em;color:#60A5FA;margin-bottom:4px;">Manual Operativo y Diccionario Técnico</div>
+                    <div style="font-size:20px;font-weight:800;color:#F8FAFC;">Metodología Cuantitativa · InverSync Swing Engine (1D)</div>
+                </div>
+                {badge_html("VELAS DIARIAS 1D · ORDEN BRACKET GTC", "info")}
+            </div>
+            <div style="font-size:13.5px;color:#B6C0CE;margin-top:8px;line-height:1.55;">
+                Esta terminal combina análisis técnico al cierre diario (<b style="color:#E6EDF3;">1D</b>), validación probabilística mediante <b style="color:#E6EDF3;">Monte Carlo + Backtest de 2 años</b> y control estricto de riesgo por operación (<b style="color:#26A69A;">{riesgo_pct:.2f}% ≈ ${riesgo_usd:,.2f}</b> sobre tu capital actual de <b style="color:#E6EDF3;">${equity:,.2f}</b>) hacia un objetivo automático <b style="color:#6EE7B7;">TP1 (+2.0R)</b> en Alpaca Paper.
+            </div>
+        </div>
+        """
+    )
+
+    # ---------------- BLOQUE 01: DICCIONARIO DE LAS 3 MÉTRICAS TÉCNICAS DE LA TABLA ----------------
+    md_html(
+        """
+        <div style="font-size:16px;font-weight:700;color:#F0F6FC;margin:6px 0 10px 0;">
+            01 · Cómo Interpretar los Indicadores de la Tabla (Riesgo %, RSI y Z-Score)
+        </div>
+        """
+    )
+
+    md_html(
+        f"""
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:14px;margin-bottom:16px;">
+            <div style="background:#131926;border:1px solid #2A354B;border-top:3px solid #F87171;border-radius:11px;padding:16px 18px;display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
+                <div>
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                        <span style="font-size:15px;font-weight:800;color:#F8FAFC;">Riesgo % (Distancia al Stop)</span>
+                        <span class="mono" style="font-size:11.5px;padding:3px 8px;border-radius:6px;background:rgba(239,68,68,0.14);color:#FCA5A5;font-weight:700;">Ej: -3.14%</span>
+                    </div>
+                    <div style="font-size:13px;color:#B6C0CE;line-height:1.55;margin-bottom:10px;">
+                        Mide qué porcentaje debe caer la acción desde la <b style="color:#93C5FD;">Entrada 1D</b> para tocar el <b style="color:#FCA5A5;">Stop Loss</b> técnico.<br><br>
+                        <b style="color:#FDE68A;">Punto clave:</b> ese porcentaje <b>no es lo que pierdes de tu cuenta total</b>. Tu pérdida planeada sigue acotada a tu presupuesto <b style="color:#26A69A;">1R (${riesgo_usd:,.2f})</b> (antes de eventuales deslizamientos o huecos de apertura). El motor usa esta distancia para decidir <b>cuántas acciones enteras</b> comprar.
+                    </div>
+                </div>
+                <div style="background:#0E131D;border:1px solid #1F293D;border-radius:8px;padding:10px 12px;font-size:12px;color:#CBD5E1;line-height:1.5;">
+                    <div><b style="color:#34D399;">● -1.5% a -5.0% (Óptimo):</b> Volatilidad controlada; permite comprar más acciones sin exceder 1R.</div>
+                    <div style="margin-top:4px;"><b style="color:#FBBF24;">● -5.1% a -8.0% (Moderado):</b> Reduce la cantidad de acciones para mantener fijo el riesgo en USD.</div>
+                    <div style="margin-top:4px;"><b style="color:#F87171;">● Más de -8.0% (Amplio):</b> Exige cautela; en acciones caras 1 sola unidad puede superar ${riesgo_usd:,.2f} y bloquear la orden.</div>
+                </div>
+            </div>
+
+            <div style="background:#131926;border:1px solid #2A354B;border-top:3px solid #38BDF8;border-radius:11px;padding:16px 18px;display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
+                <div>
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                        <span style="font-size:15px;font-weight:800;color:#F8FAFC;">RSI (Termómetro de Fuerza)</span>
+                        <span class="mono" style="font-size:11.5px;padding:3px 8px;border-radius:6px;background:rgba(56,189,248,0.14);color:#7DD3FC;font-weight:700;">Escala 0 a 100</span>
+                    </div>
+                    <div style="font-size:13px;color:#B6C0CE;line-height:1.55;margin-bottom:10px;">
+                        El <b>Índice de Fuerza Relativa</b> (14 sesiones) mide la velocidad y magnitud de las subidas frente a las caídas recientes. Actúa como un tacómetro para saber si la acción tiene gasolina para subir o si ya subió demasiado rápido.
+                    </div>
+                </div>
+                <div style="background:#0E131D;border:1px solid #1F293D;border-radius:8px;padding:10px 12px;font-size:12px;color:#CBD5E1;line-height:1.5;">
+                    <div><b style="color:#34D399;">● 35.0 o menos (Verde · Sobrevendida):</b> Caída intensa reciente; suele indicar agotamiento vendedor y potencial de rebote.</div>
+                    <div style="margin-top:4px;"><b style="color:#E6EDF3;">● 35.1 a 69.9 (Blanco · Zona Sana):</b> Impulso equilibrado; ideal para entradas de continuación sobre medias.</div>
+                    <div style="margin-top:4px;"><b style="color:#F87171;">● 70.0 o más (Coral · Sobrecomprada):</b> Euforia de corto plazo; riesgo elevado de pausa o corrección.</div>
+                </div>
+            </div>
+
+            <div style="background:#131926;border:1px solid #2A354B;border-top:3px solid #C084FC;border-radius:11px;padding:16px 18px;display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
+                <div>
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                        <span style="font-size:15px;font-weight:800;color:#F8FAFC;">Z-Score (Elástico Estadístico)</span>
+                        <span class="mono" style="font-size:11.5px;padding:3px 8px;border-radius:6px;background:rgba(192,132,252,0.14);color:#D8B4FE;font-weight:700;">Canal 100 días</span>
+                    </div>
+                    <div style="font-size:13px;color:#B6C0CE;line-height:1.55;margin-bottom:10px;">
+                        Traza la ruta central de los últimos ~5 meses hábiles (<span class="mono">0.00</span>) y mide en desviaciones estándar (<span class="mono">σ</span>) qué tan estirado está el precio hoy hacia abajo (barato) o hacia arriba (caro) respecto a su comportamiento normal.
+                    </div>
+                </div>
+                <div style="background:#0E131D;border:1px solid #1F293D;border-radius:8px;padding:10px 12px;font-size:12px;color:#CBD5E1;line-height:1.5;">
+                    <div><b style="color:#34D399;">● -1.50 o menor (Verde · Descuento):</b> Piso estadístico del canal; zona donde buscamos giros al alza para operar rebotes.</div>
+                    <div style="margin-top:4px;"><b style="color:#E6EDF3;">● -1.49 a +1.49 (Blanco · Normal):</b> Fluctuación habitual dentro del canal de regresión.</div>
+                    <div style="margin-top:4px;"><b style="color:#C084FC;">● +1.50 o mayor (Violeta · Extendida):</b> Techo estadístico; activa bloqueo preventivo contra compras por FOMO.</div>
+                </div>
+            </div>
+        </div>
+        """
+    )
+
+    # ---------------- TABLA DICCIONARIO DE LAS DEMÁS COLUMNAS DEL RADAR ----------------
+    filas_dicc = [
+        (
+            "Estado",
+            "#34D399",
+            "Semáforo resumen de 5 niveles (SEÑAL ACTIVA, EN VIGILANCIA, EN TENDENCIA, ZONA EXTENDIDA o NEUTRO).",
+            "Filtra 'Solo Señales Activas' para concentrarte únicamente en las candidatas con gatillo confirmado.",
+        ),
+        (
+            "Precio Actual vs. Entrada 1D",
+            "#93C5FD",
+            "Precio Actual muestra la cotización vigente (refresco 60s con NY abierto); Entrada 1D guarda el cierre diario donde nació la señal.",
+            "Con mercado cerrado coinciden. Con mercado abierto, evita perseguir si Precio Actual se alejó mucho por encima de Entrada 1D.",
+        ),
+        (
+            "Var 1D (%)",
+            "#E6EDF3",
+            "Cambio porcentual frente al cierre de la sesión previa.",
+            "Permite detectar días de impulso comprador (verde) o caídas bruscas / huecos de apertura que exigen revisar noticias.",
+        ),
+        (
+            "Stop Loss ($)",
+            "#FCA5A5",
+            "Nivel automático de defensa calculado debajo del mínimo de las últimas 10 sesiones con un resguardo adicional de volatilidad (ATR 14).",
+            "Define tu pérdida unitaria (-1R) y viaja anidado dentro de la orden Bracket GTC para proteger tu cuenta en los servidores de Alpaca.",
+        ),
+        (
+            "TP1 (2R) · Alpaca",
+            "#6EE7B7",
+            "Objetivo principal de toma de ganancias ubicado exactamente al doble de distancia que tu Stop Loss (+2.0R).",
+            "Es el precio que se envía automáticamente como orden Take Profit Limit en Alpaca Paper (requiere menor recorrido que un 3R).",
+        ),
+        (
+            "TP2 (3R) · Ref.",
+            "#38BDF8",
+            "Proyección extendida al triple del riesgo (+3.0R).",
+            "Sirve como referencia visual en el gráfico 1D y puede seleccionarse manualmente en la Estación 02 en tendencias muy despejadas.",
+        ),
+        (
+            "Sector y Diagnóstico",
+            "#CBD5E1",
+            "Sector controla que no concentres demasiadas operaciones en la misma industria; Diagnóstico resume qué hizo hoy el precio y qué hacer.",
+            "Lee siempre Diagnóstico antes de pasar a la Estación 02: te advierte de inmediato si un Stop amplio supera tu presupuesto 1R.",
+        ),
+    ]
+
+    tr_dicc_html = []
+    for idx_d, (col_nom, col_hex, desc_d, uso_d) in enumerate(filas_dicc):
+        borde_d = "" if idx_d == len(filas_dicc) - 1 else "border-bottom:1px solid #222B3E;"
+        tr_dicc_html.append(
+            f'<tr style="{borde_d}">'
+            f'<td style="padding:11px 14px;font-weight:700;color:{col_hex};width:20%;vertical-align:top;">{html.escape(col_nom)}</td>'
+            f'<td style="padding:11px 14px;color:#CBD5E1;font-size:13px;width:42%;line-height:1.48;vertical-align:top;">{html.escape(desc_d)}</td>'
+            f'<td style="padding:11px 14px;color:#94A3B8;font-size:12.5px;width:38%;line-height:1.48;vertical-align:top;">{html.escape(uso_d)}</td>'
+            f'</tr>'
+        )
+
+    md_html(
+        f"""
+        <div style="background:#131823;border:1px solid #2A354B;border-radius:11px;overflow:hidden;margin-bottom:22px;">
+            <table style="width:100%;border-collapse:collapse;">
+                <thead>
+                    <tr style="background:#192132;border-bottom:1px solid #2A354B;text-align:left;">
+                        <th style="padding:10px 14px;color:#8B949E;font-size:11px;text-transform:uppercase;letter-spacing:0.06em;">Columna en Tabla</th>
+                        <th style="padding:10px 14px;color:#8B949E;font-size:11px;text-transform:uppercase;letter-spacing:0.06em;">Qué Significa</th>
+                        <th style="padding:10px 14px;color:#8B949E;font-size:11px;text-transform:uppercase;letter-spacing:0.06em;">Cómo Usarla al Operar</th>
+                    </tr>
+                </thead>
+                <tbody>{"".join(tr_dicc_html)}</tbody>
+            </table>
+        </div>
+        """
+    )
+
+    # ---------------- BLOQUE 02: MOTORES DE SEÑAL Y CLIMA SPY ----------------
+    md_html(
+        """
+        <div style="font-size:16px;font-weight:700;color:#F0F6FC;margin:4px 0 10px 0;">
+            02 · Cómo Nacen las Señales Diarias y Cómo Influye el Clima del S&amp;P 500 (SPY)
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;margin-bottom:22px;">
+            <div style="background:#131926;border:1px solid #263248;border-radius:11px;padding:15px 17px;">
+                <div style="font-size:13.5px;font-weight:700;color:#34D399;margin-bottom:6px;">Motor A · Continuación de Tendencia (EMAs)</div>
+                <div style="font-size:13px;color:#B6C0CE;line-height:1.52;">
+                    Vigila las medias móviles exponenciales de <b>8, 21 y 50 días</b>. Cuando una acción venía consolidando y cierra el día superando las tres medias a la vez, confirma que los compradores retomaron el control de corto y mediano plazo.
+                </div>
+            </div>
+            <div style="background:#131926;border:1px solid #263248;border-radius:11px;padding:15px 17px;">
+                <div style="font-size:13.5px;font-weight:700;color:#38BDF8;margin-bottom:6px;">Motor B · Rebote desde Precio Barato (-1.5σ)</div>
+                <div style="font-size:13px;color:#B6C0CE;line-height:1.52;">
+                    Detecta empresas sólidas que cayeron a la banda inferior de su canal de 100 días (<span class="mono">Z-Score ≤ -1.50</span>) y dibujan freno comprador (vela diaria en verde o giro al alza en el RSI). Si ambos motores coinciden el mismo día, se marca <b>Doble Confirmación</b>.
+                </div>
+            </div>
+            <div style="background:#131926;border:1px solid #263248;border-radius:11px;padding:15px 17px;">
+                <div style="font-size:13.5px;font-weight:700;color:#FBBF24;margin-bottom:6px;">Clima del Mercado General (SPY 1D)</div>
+                <div style="font-size:13px;color:#B6C0CE;line-height:1.52;">
+                    La mayoría de las acciones tiende a moverse en la dirección del índice S&amp;P 500. Con <b>Viento a Favor</b> (SPY sobre EMA 21 y 50) las rupturas suelen fluir mejor; en <b>Régimen Mixto</b> o <b>Presión Bajista</b> conviene ser mucho más selectivo y evitar anuncios de la Fed o reportes de ganancias.
+                </div>
+            </div>
+        </div>
+        """
+    )
+
+    # ---------------- BLOQUE 03: DOBLE FILTRO ESTADÍSTICO ----------------
+    md_html(
+        """
+        <div style="font-size:16px;font-weight:700;color:#F0F6FC;margin:4px 0 10px 0;">
+            03 · Doble Filtro Estadístico en Estación 02 (Monte Carlo + Backtest de 2 Años)
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:14px;margin-bottom:22px;">
+            <div style="background:#131926;border:1px solid #263248;border-left:3px solid #38BDF8;border-radius:11px;padding:16px 18px;">
+                <div style="font-size:14px;font-weight:700;color:#F8FAFC;margin-bottom:6px;">1. Proyección Probabilística de Monte Carlo (10,000 rutas)</div>
+                <div style="font-size:13px;color:#B6C0CE;line-height:1.55;">
+                    Al pulsar <b>Auditar Viabilidad Estadística</b>, el sistema toma las variaciones diarias reales de los últimos 2 años de esa acción y simula <b>10,000 trayectorias posibles</b> para las próximas 20 sesiones hábiles. Calcula qué porcentaje de rutas alcanza primero tu <b style="color:#6EE7B7;">TP1 (+2R)</b> frente a tu <b style="color:#FCA5A5;">Stop Loss (-1R)</b>. Si la <b>Esperanza Matemática</b> resultante es cero o negativa (<span class="mono">≤ 0.000R</span>), el portero bloquea la orden.
+                </div>
+            </div>
+            <div style="background:#131926;border:1px solid #263248;border-left:3px solid #26A69A;border-radius:11px;padding:16px 18px;">
+                <div style="font-size:14px;font-weight:700;color:#F8FAFC;margin-bottom:6px;">2. Evidencia Histórica Real (Backtest 2 Años)</div>
+                <div style="font-size:13px;color:#B6C0CE;line-height:1.55;">
+                    Además de simular el futuro, el motor revisa el pasado real: busca todas las veces que se encendió esa misma señal en los últimos 2 años sobre esa empresa y mide cuántas tocaron objetivo frente a Stop. Si hubo al menos 5 señales históricas y el patrón perdió dinero en esa acción, la regla <b>Backtest Histórico (2A)</b> frena el envío en <b style="color:#FCA5A5;">BLOCK</b>. <span style="color:#8B949E;">(Nota: las métricas históricas orientan probabilidades, pero no anticipan sorpresas de noticias o resultados trimestrales).</span>
+                </div>
+            </div>
+        </div>
+        """
+    )
+
+    # ---------------- BLOQUE 04: REGLA DEL 0.30% Y RUTINA EN 4 PASOS ----------------
+    md_html(
+        f"""
+        <div style="font-size:16px;font-weight:700;color:#F0F6FC;margin:4px 0 10px 0;">
+            04 · Gestión de Riesgo ({riesgo_pct:.2f}% = 1R) y Rutina Operativa en 4 Estaciones
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:14px;margin-bottom:12px;">
+            <div style="background:#131926;border:1px solid #2A354B;border-radius:11px;padding:16px 18px;">
+                <div style="font-size:14px;font-weight:700;color:#26A69A;margin-bottom:8px;">Por qué el sistema protege tu cuenta antes de buscar ganancias</div>
+                <div style="font-size:13px;color:#B6C0CE;line-height:1.55;margin-bottom:10px;">
+                    Con tu capital actual (<span class="mono" style="color:#E6EDF3;">${equity:,.2f}</span>) y un riesgo seleccionado de <span class="mono" style="color:#26A69A;">{riesgo_pct:.2f}%</span>, tu unidad máxima de riesgo planeado (<span class="mono">1R</span>) es de <b class="mono" style="color:#F8FAFC;">${riesgo_usd:,.2f}</b>:
+                </div>
+                <div style="background:#0E131D;border:1px solid #1F293D;border-radius:8px;padding:11px 13px;font-size:12.5px;color:#CBD5E1;line-height:1.55;">
+                    <div>• <b>Ejemplo práctico:</b> Si una acción tiene Entrada a <span class="mono">$100</span> y Stop Loss a <span class="mono">$95</span> (riesgo de <span class="mono">$5/acc.</span>), el sistema compra <b class="mono">{ej_acc_corto} acc.</b> (riesgo planeado <span class="mono" style="color:#FCA5A5;">-${ej_loss_corto:,.2f}</span> · meta TP1 en <span class="mono">$110</span> = <span class="mono" style="color:#6EE7B7;">+${ej_gain_corto:,.2f}</span>).</div>
+                    <div style="margin-top:6px;">• <b>Ventaja 1:2 hacia TP1 (+2.0R ≈ +${meta_tp1_usd:,.2f}):</b> Un solo acierto limpio en TP1 suele compensar alrededor de <b>2 operaciones cerradas por Stop Loss</b> (y hasta ~3 si optas por TP2 +3.0R ≈ +${meta_tp2_usd:,.2f}), manteniendo el equilibrio estadístico cerca de 1 acierto por cada 3 operaciones resueltas.</div>
+                </div>
+            </div>
+
+            <div style="background:#131926;border:1px solid #2A354B;border-radius:11px;padding:16px 18px;">
+                <div style="font-size:14px;font-weight:700;color:#60A5FA;margin-bottom:8px;">Flujo de Trabajo Recomendado (10 minutos al cierre diario)</div>
+                <div style="font-size:12.8px;color:#CBD5E1;line-height:1.58;">
+                    <div style="margin-bottom:6px;"><b style="color:#93C5FD;">Paso 1 (01 · Radar y Buscador):</b> Revisa el clima del <span class="mono">SPY</span> arriba, filtra <i>Solo Señales Activas</i> (o busca un ticker manual) y lee la columna <b>Diagnóstico</b> al final de la fila.</div>
+                    <div style="margin-bottom:6px;"><b style="color:#93C5FD;">Paso 2 (02 · Análisis y Ejecución):</b> Inspecciona las velas 1D, pulsa <b>Auditar Viabilidad Estadística</b> y verifica que las 11 reglas del portero estén libres de <span class="mono" style="color:#FCA5A5;">BLOCK</span>. Prefiere órdenes <b>Buy Limit</b> hacia <b>TP1 (+2.0R)</b>.</div>
+                    <div style="margin-bottom:6px;"><b style="color:#93C5FD;">Paso 3 (03 · Seguimiento en Vivo):</b> Monitorea el termómetro de avance hacia TP1 y cancela órdenes <i>Limit</i> envejecidas (+3 días en cola) si la estructura técnica perdió vigencia.</div>
+                    <div><b style="color:#93C5FD;">Paso 4 (04 · Bitácora y Replay):</b> Revisa periódicamente tu <i>Profit Factor</i>, curva de capital y el gráfico <i>Post-Mortem</i> de cada operación cerrada.</div>
+                </div>
+            </div>
+        </div>
+        """
+    )
 
 
 def ajustar_auditoria_orden(
@@ -587,6 +889,14 @@ def estilizar_tabla_radar(df_vis: pd.DataFrame) -> Any:
             return "color: #C084FC; font-weight: 600;"
         return "color: #E6EDF3;"
 
+    def _color_diag(val: Any) -> str:
+        txt = str(val or "")
+        if "supera tu cupo 1R" in txt or "Stop amplio" in txt:
+            return "color: #FDE68A;"
+        if "Auditar " in txt or "Prioridad de análisis" in txt:
+            return "color: #D1FAE5;"
+        return "color: #B6C0CE;"
+
     styler = df_vis.style
     if "Estado" in df_vis.columns:
         styler = _aplicar_estilo_celda(styler, _color_estado, ["Estado"])
@@ -599,7 +909,7 @@ def estilizar_tabla_radar(df_vis: pd.DataFrame) -> Any:
     if "Entrada ($)" in df_vis.columns:
         styler = _aplicar_estilo_celda(styler, lambda _: "color: #93C5FD; font-weight: 600;", ["Entrada ($)"])
     if "Diagnóstico" in df_vis.columns:
-        styler = _aplicar_estilo_celda(styler, lambda _: "color: #B6C0CE;", ["Diagnóstico"])
+        styler = _aplicar_estilo_celda(styler, _color_diag, ["Diagnóstico"])
     if "Var 1D (%)" in df_vis.columns:
         styler = _aplicar_estilo_celda(styler, _color_var, ["Var 1D (%)"])
     if "RSI 14" in df_vis.columns:
@@ -1633,7 +1943,7 @@ if estacion_activa == "radar":
             gain_tp2_m = round(qty_m * (tp2_m - ent_m), 2)
 
             est_m_txt = formatear_estado_corto(str(ev_m["Estado"]), int(ev_m["Prioridad"]))
-            diag_m_txt = construir_diagnostico_tabla(str(ev_m["Estado"]), int(ev_m["Prioridad"]), ev_m["Lectura Táctica"])
+            diag_m_txt = construir_diagnostico_fila(ev_m, riesgo_usd)
             pill_m = variante_badge_prioridad(int(ev_m["Prioridad"]))
             alpaca_badge = (
                 badge_html("ALPACA TRADABLE", "pass")
@@ -1725,12 +2035,8 @@ if estacion_activa == "radar":
             df_mostrar = df_radar.copy()
 
         df_mostrar["Diagnóstico"] = [
-            construir_diagnostico_tabla(est, int(pri), lec)
-            for est, pri, lec in zip(
-                df_mostrar["Estado"],
-                df_mostrar["Prioridad"],
-                df_mostrar["Lectura Táctica"],
-            )
+            construir_diagnostico_fila(fila_r, riesgo_usd)
+            for _, fila_r in df_mostrar.iterrows()
         ]
         df_mostrar["Estado"] = [
             formatear_estado_corto(est, int(pri))
@@ -1914,7 +2220,16 @@ elif estacion_activa == "analisis":
         color_desv = "#FBBF24" if abs(desv_actual_vs_ent) >= 1.2 else "#34D399"
 
         est_boleta_corto = formatear_estado_corto(estado_b, int(fila_b["Prioridad"]))
-        diag_boleta_txt = construir_diagnostico_tabla(estado_b, int(fila_b["Prioridad"]), fila_b["Lectura Táctica"])
+        dist_stop_actual_b = round((riesgo_base_calc / entry_in) * 100.0, 2) if entry_in > 0 else 0.0
+        diag_boleta_txt = construir_diagnostico_claro(
+            estado_raw=estado_b,
+            prioridad=int(fila_b["Prioridad"]),
+            z_score=float(fila_b["Z-Score"]),
+            rsi=float(fila_b["RSI 14"]),
+            dist_stop_pct=dist_stop_actual_b,
+            riesgo_accion=riesgo_base_calc,
+            riesgo_presupuesto_1r=riesgo_usd,
+        )
         ratio_preview = round((tp_in - entry_in) / max(0.01, entry_in - stop_in), 2)
 
         md_html(
@@ -2608,7 +2923,11 @@ elif estacion_activa == "bitacora":
             st.plotly_chart(fig_rep, use_container_width=True)
 
 # ==============================================================================
-# ESTACIÓN 05: METODOLOGÍA Y GUÍA EDUCATIVA
+# ESTACIÓN 05: METODOLOGÍA Y DICCIONARIO TÉCNICO DE LA TABLA
 # ==============================================================================
 else:
-    render_pestana_metodologia()
+    render_estacion_metodologia_pro(
+        equity=float(cuenta["equity"]),
+        riesgo_pct=float(riesgo_pct),
+        riesgo_usd=float(riesgo_usd),
+    )
