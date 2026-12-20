@@ -1326,6 +1326,56 @@ def _formatear_resumen_sr_html(
     )
 
 
+def _calcular_posiciones_pildoras(
+    items: List[Dict[str, Any]],
+    y_min: float,
+    y_max: float,
+    altura_panel_px: float = 340.0,
+    min_gap_px: float = 22.0,
+) -> List[Dict[str, Any]]:
+    """
+    Separa verticalmente las etiquetas píldora del margen derecho para evitar colisiones.
+    Mantiene el orden real de menor a mayor precio dentro de [y_min, y_max].
+    """
+    if not items:
+        return []
+    span = max(0.01, float(y_max) - float(y_min))
+    min_gap_y = (min_gap_px / max(120.0, altura_panel_px)) * span
+    pad_borde = min_gap_y * 0.55
+
+    ordenados = [dict(it) for it in sorted(items, key=lambda d: float(d["y_real"]))]
+    n = len(ordenados)
+    max_gap_posible = max(0.0, (span - 2.0 * pad_borde) / max(1, n - 1))
+    gap = min(min_gap_y, max_gap_posible) if n > 1 else min_gap_y
+
+    ys = [
+        min(y_max - pad_borde, max(y_min + pad_borde, float(it["y_real"])))
+        for it in ordenados
+    ]
+
+    for _ in range(15):
+        for i in range(1, n):
+            if ys[i] - ys[i - 1] < gap:
+                medio = 0.5 * (ys[i] + ys[i - 1])
+                ys[i - 1] = medio - 0.5 * gap
+                ys[i] = medio + 0.5 * gap
+        if ys[0] < y_min + pad_borde:
+            ys[0] = y_min + pad_borde
+            for i in range(1, n):
+                if ys[i] < ys[i - 1] + gap:
+                    ys[i] = ys[i - 1] + gap
+        if ys[-1] > y_max - pad_borde:
+            ys[-1] = y_max - pad_borde
+            for i in range(n - 2, -1, -1):
+                if ys[i] > ys[i + 1] - gap:
+                    ys[i] = ys[i + 1] - gap
+
+    for it, y_adj in zip(ordenados, ys):
+        it["y_label"] = float(y_adj)
+        it["desplazada"] = abs(float(y_adj) - float(it["y_real"])) > (span * 0.004)
+    return ordenados
+
+
 def construir_grafico_1d(
     ticker: str,
     df_1d: pd.DataFrame,
@@ -1340,7 +1390,12 @@ def construir_grafico_1d(
     mostrar_sr: bool = False,
     niveles_sr: Optional[Dict[str, List[Dict[str, Any]]]] = None,
 ) -> go.Figure:
-    """Genera el gráfico diario 1D en 3 pisos: Precio (60%), Volumen + MA20 (20%) y RSI 14 (20%)."""
+    """
+    Gráfico diario 1D estilo terminal institucional (TradingView):
+    - 3 pisos: Precio (60%), Volumen + Prom. 20d (20%) y RSI 14 (20%).
+    - Escala en el eje derecho con prefijo $.
+    - Margen futuro vacío a la derecha (~25% de sesiones) con etiquetas píldora anti-colisión.
+    """
     df_ind_full = calcular_indicadores_1d(df_1d).copy()
     if "Volume" in df_ind_full.columns:
         df_ind_full["Volume"] = pd.to_numeric(df_ind_full["Volume"], errors="coerce").fillna(0.0)
@@ -1349,23 +1404,68 @@ def construir_grafico_1d(
     df_ind_full["VOL_MA20"] = df_ind_full["Volume"].rolling(window=20, min_periods=1).mean()
 
     df_ind = df_ind_full.tail(n_velas).copy()
+    ultima_fecha = df_ind.index[-1]
+    primera_fecha = df_ind.index[0]
     px_ref_sr = (
         float(precio_vivo)
         if (precio_vivo and precio_vivo > 0)
         else (float(df_ind["Close"].iloc[-1]) if not df_ind.empty else 0.0)
     )
 
+    # ---- MARGEN FUTURO A LA DERECHA (espacio libre para píldoras y proyección) ----
+    n_margen_bdays = max(21, int(round(len(df_ind) * 0.25)))
+    fechas_futuras = pd.bdate_range(start=ultima_fecha + pd.Timedelta(days=1), periods=n_margen_bdays)
+    fecha_conector = fechas_futuras[0]   # fin limpio de todas las líneas horizontales
+    fecha_pill = fechas_futuras[2]       # borde izquierdo alineado de todas las píldoras
+    fecha_fin_x = fechas_futuras[-1]     # límite derecho del gráfico
+    fecha_ini_x = primera_fecha - pd.Timedelta(days=1)
+
     fig = make_subplots(
         rows=3,
         cols=1,
         shared_xaxes=True,
-        vertical_spacing=0.04,
+        vertical_spacing=0.045,
         row_heights=[0.60, 0.20, 0.20],
     )
 
-    # ---- PISO 1: PRECIO (VELAS + EMAs + CANAL ±1.5σ + NIVELES OPERATIVOS) ----
+    # Recolectar valores Y visibles para calcular rango y evitar colisiones de píldoras
+    y_vals: List[float] = []
+    for col_y in ["High", "Low", "EMA_8", "EMA_21", "EMA_50", "REG_ZONA_VERDE", "REG_ZONA_ROJA"]:
+        if col_y in df_ind.columns:
+            serie_ok = pd.to_numeric(df_ind[col_y], errors="coerce").dropna()
+            if not serie_ok.empty:
+                y_vals.extend([float(serie_ok.min()), float(serie_ok.max())])
+
+    for v_ref in [entry_ref, precio_vivo, stop_sug, tp1_2r, tp2_3r]:
+        if v_ref is not None and v_ref > 0:
+            y_vals.append(float(v_ref))
+
+    datos_sr: Dict[str, List[Dict[str, Any]]] = {"resistencias": [], "soportes": []}
+    if mostrar_sr and not df_ind.empty:
+        datos_sr = (
+            niveles_sr
+            if niveles_sr is not None
+            else calcular_niveles_horizontales_pendientes(df_1d, precio_ref=px_ref_sr)
+        )
+        for lst_sr in (datos_sr.get("resistencias", []), datos_sr.get("soportes", [])):
+            for niv in lst_sr:
+                y_vals.append(float(niv["precio"]))
+
+    if y_vals:
+        y_raw_min = min(y_vals)
+        y_raw_max = max(y_vals)
+        pad_y = max(0.5, (y_raw_max - y_raw_min) * 0.065)
+        y_min_plot = y_raw_min - pad_y
+        y_max_plot = y_raw_max + pad_y
+    else:
+        y_min_plot, y_max_plot = 0.0, 100.0
+
+    # ---- PISO 1: ZONAS SOMBREADAS (DELIMITADAS HASTA fecha_conector) ----
     if sombrear_zonas and entry_ref and stop_sug and tp1_2r and tp1_2r > entry_ref > stop_sug:
-        fig.add_hrect(
+        fig.add_shape(
+            type="rect",
+            x0=fecha_ini_x,
+            x1=fecha_conector,
             y0=entry_ref,
             y1=tp1_2r,
             fillcolor="rgba(16, 185, 129, 0.08)",
@@ -1374,7 +1474,10 @@ def construir_grafico_1d(
             row=1,
             col=1,
         )
-        fig.add_hrect(
+        fig.add_shape(
+            type="rect",
+            x0=fecha_ini_x,
+            x1=fecha_conector,
             y0=stop_sug,
             y1=entry_ref,
             fillcolor="rgba(239, 68, 68, 0.09)",
@@ -1384,6 +1487,7 @@ def construir_grafico_1d(
             col=1,
         )
 
+    # ---- VELAS, EMAs Y CANAL ESTADÍSTICO ±1.5σ ----
     fig.add_trace(
         go.Candlestick(
             x=df_ind.index,
@@ -1461,18 +1565,13 @@ def construir_grafico_1d(
         col=1,
     )
 
-    # ---- CAPA OPCIONAL (ON/OFF): NIVELES HORIZONTALES PENDIENTES ESTILO HEATMAP ----
-    if mostrar_sr and not df_ind.empty:
-        datos_sr = (
-            niveles_sr
-            if niveles_sr is not None
-            else calcular_niveles_horizontales_pendientes(df_1d, precio_ref=px_ref_sr)
-        )
-        fecha_min_vis = df_ind.index[0]
+    pildoras_derecha: List[Dict[str, Any]] = []
 
-        for es_res, clave_sr, nom_leyenda, grp_leyenda, color_ln, pos_txt, pref_lbl in [
-            (True, "resistencias", "Techos Pendientes (R)", "sr_res", "#34D399", "top right", "R"),
-            (False, "soportes", "Pisos Pendientes (S)", "sr_sup", "#F87171", "bottom right", "S"),
+    # ---- CAPA OPCIONAL (ON/OFF): NIVELES HORIZONTALES S/R (SIN TEXTO SOBRE VELAS) ----
+    if mostrar_sr and not df_ind.empty:
+        for es_res, clave_sr, nom_leyenda, grp_leyenda, color_ln, bg_pill, pref_lbl in [
+            (True, "resistencias", "Techos Pendientes (R)", "sr_res", "#34D399", "#0F2E22", "R"),
+            (False, "soportes", "Pisos Pendientes (S)", "sr_sup", "#F87171", "#31161B", "S"),
         ]:
             lista_niv = datos_sr.get(clave_sr, [])
             for idx_n, niv in enumerate(lista_niv):
@@ -1481,43 +1580,29 @@ def construir_grafico_1d(
                 toques = int(niv.get("toques", 1))
                 dist_pct = ((px_niv - px_ref_sr) / px_ref_sr * 100.0) if px_ref_sr > 0 else 0.0
                 f_str = f_orig.strftime("%Y-%m-%d")
-                f_corta = f_orig.strftime("%d %b")
-                es_previo = f_orig < fecha_min_vis
+                es_previo = f_orig < primera_fecha
 
-                # Recortar inicio al borde izquierdo visible para no comprimir las velas
                 df_seg = df_ind[df_ind.index >= f_orig]
-                if df_seg.empty:
-                    df_seg = df_ind
-                xs_seg = df_seg.index
-                ys_seg = [px_niv] * len(xs_seg)
+                x_inicio_seg = df_seg.index[0] if not df_seg.empty else primera_fecha
 
                 etiqueta_id = f"{pref_lbl}{idx_n + 1}"
-                txt_arr = [""] * len(xs_seg)
-                txt_arr[0] = (
-                    f"{etiqueta_id}* ${px_niv:,.2f} (desde {f_corta})"
-                    if es_previo
-                    else f"{etiqueta_id} ${px_niv:,.2f}"
-                )
                 suf_toq = f" · {toques} toques" if toques > 1 else ""
                 tipo_lbl = "Techo" if es_res else "Piso"
 
                 fig.add_trace(
                     go.Scatter(
-                        x=xs_seg,
-                        y=ys_seg,
-                        mode="lines+text" if idx_n == 0 else "lines",
+                        x=[x_inicio_seg, fecha_conector],
+                        y=[px_niv, px_niv],
+                        mode="lines",
                         name=nom_leyenda,
                         legendgroup=grp_leyenda,
                         showlegend=(idx_n == 0),
                         line=dict(
                             color=color_ln,
-                            width=1.8 if idx_n == 0 else 1.25,
+                            width=1.65 if idx_n == 0 else 1.15,
                             dash="solid" if idx_n == 0 else "dash",
                         ),
                         opacity=0.92 if idx_n == 0 else 0.65,
-                        text=txt_arr if idx_n == 0 else None,
-                        textposition=pos_txt,
-                        textfont=dict(size=10, color=color_ln),
                         hovertemplate=(
                             f"{tipo_lbl} {etiqueta_id}: $%{{y:,.2f}} "
                             f"({dist_pct:+.1f}% · origen {f_str}{suf_toq})<extra></extra>"
@@ -1547,63 +1632,99 @@ def construir_grafico_1d(
                         col=1,
                     )
 
-    if entry_ref is not None and entry_ref > 0:
-        fig.add_hline(
-            y=entry_ref,
-            line_dash="dot",
-            line_color="#60A5FA",
-            annotation_text=f"Entrada ${entry_ref:,.2f}",
-            annotation_position="top left",
-            annotation_font_color="#93C5FD",
+                pildoras_derecha.append(
+                    {
+                        "y_real": px_niv,
+                        "texto": f"<b>{etiqueta_id}{'*' if es_previo else ''}</b> · ${px_niv:,.2f}",
+                        "bg": bg_pill,
+                        "borde": color_ln,
+                        "fg": color_ln,
+                        "conector": color_ln,
+                        "grp": grp_leyenda,
+                    }
+                )
+
+    # ---- LÍNEAS OPERATIVAS DEL PLAN (TERMINAN EN fecha_conector + PÍLDORAS SÓLIDAS) ----
+    niveles_operativos: List[Tuple[Optional[float], str, str, str, str, str, float, str]] = [
+        (entry_ref, "ENT", "#60A5FA", "#1D4ED8", "#FFFFFF", "dot", 1.35, "Entrada"),
+        (
+            precio_vivo if (precio_vivo and (entry_ref is None or abs(precio_vivo - entry_ref) >= 0.02)) else None,
+            "ACT", "#FBBF24", "#D97706", "#FFFFFF", "solid", 1.35, "Actual",
+        ),
+        (stop_sug, "SL", "#EF4444", "#B91C1C", "#FFFFFF", "dash", 1.45, "Stop Loss"),
+        (tp1_2r, "TP1", "#10B981", "#047857", "#FFFFFF", "dash", 1.45, "TP1 (Alpaca)"),
+        (
+            tp2_3r if (tp2_3r and abs(tp2_3r - tp1_2r) >= 0.05) else None,
+            "TP2", "#38BDF8", "#0369A1", "#FFFFFF", "dot", 1.35, "TP2 (3R Ref.)",
+        ),
+    ]
+    for y_val, cod, c_ln, c_bg, c_fg, dash_st, w_ln, nom_tip in niveles_operativos:
+        if y_val is None or y_val <= 0:
+            continue
+        fig.add_trace(
+            go.Scatter(
+                x=[fecha_ini_x, fecha_conector],
+                y=[float(y_val), float(y_val)],
+                mode="lines",
+                showlegend=False,
+                line=dict(color=c_ln, width=w_ln, dash=dash_st),
+                hovertemplate=f"{nom_tip}: $%{{y:,.2f}}<extra></extra>",
+            ),
             row=1,
             col=1,
         )
+        pildoras_derecha.append(
+            {
+                "y_real": float(y_val),
+                "texto": f"<b>{cod}</b> · ${float(y_val):,.2f}",
+                "bg": c_bg,
+                "borde": c_ln,
+                "fg": c_fg,
+                "conector": c_ln,
+                "grp": None,
+            }
+        )
 
-    if precio_vivo is not None and precio_vivo > 0 and (entry_ref is None or abs(precio_vivo - entry_ref) >= 0.02):
-        fig.add_hline(
-            y=precio_vivo,
-            line_dash="solid",
-            line_color="#FBBF24",
-            line_width=1.4,
-            annotation_text=f"Actual ${precio_vivo:,.2f}",
-            annotation_position="bottom left",
-            annotation_font_color="#FDE68A",
+    # ---- PÍLDORAS EN EL MARGEN FUTURO + CONECTORES INDEPENDIENTES ----
+    altura_total = 700 if n_velas >= 85 else 640
+    altura_piso1_px = 0.60 * max(320.0, float(altura_total - 135))
+    pildoras_pos = _calcular_posiciones_pildoras(
+        pildoras_derecha,
+        y_min=y_min_plot,
+        y_max=y_max_plot,
+        altura_panel_px=altura_piso1_px,
+        min_gap_px=22.0,
+    )
+    for p in pildoras_pos:
+        y_r = float(p["y_real"])
+        y_l = float(p["y_label"])
+        fig.add_trace(
+            go.Scatter(
+                x=[fecha_conector, fecha_pill],
+                y=[y_r, y_l],
+                mode="lines",
+                showlegend=False,
+                legendgroup=p["grp"] if p.get("grp") else None,
+                line=dict(color=p["conector"], width=1.1),
+                opacity=0.82 if p["desplazada"] else 0.72,
+                hoverinfo="skip",
+            ),
             row=1,
             col=1,
         )
-
-    if stop_sug and stop_sug > 0:
-        fig.add_hline(
-            y=stop_sug,
-            line_dash="dash",
-            line_color="#EF4444",
-            annotation_text=f"Stop Loss ${stop_sug:,.2f}",
-            annotation_position="bottom right",
-            annotation_font_color="#FCA5A5",
-            row=1,
-            col=1,
-        )
-
-    if tp1_2r and tp1_2r > 0:
-        fig.add_hline(
-            y=tp1_2r,
-            line_dash="dash",
-            line_color="#10B981",
-            annotation_text=f"TP1 (Alpaca) ${tp1_2r:,.2f}",
-            annotation_position="top right",
-            annotation_font_color="#6EE7B7",
-            row=1,
-            col=1,
-        )
-
-    if tp2_3r is not None and tp2_3r > 0 and abs(tp2_3r - tp1_2r) >= 0.05:
-        fig.add_hline(
-            y=tp2_3r,
-            line_dash="dot",
-            line_color="#38BDF8",
-            annotation_text=f"TP2 (3R Ref.) ${tp2_3r:,.2f}",
-            annotation_position="top right",
-            annotation_font_color="#7DD3FC",
+        fig.add_annotation(
+            x=fecha_pill,
+            y=y_l,
+            showarrow=False,
+            text=p["texto"],
+            xanchor="left",
+            yanchor="middle",
+            align="left",
+            font=dict(size=10.5, color=p["fg"], family="JetBrains Mono, Consolas, monospace"),
+            bgcolor=p["bg"],
+            bordercolor=p["borde"],
+            borderwidth=1,
+            borderpad=3,
             row=1,
             col=1,
         )
@@ -1668,9 +1789,33 @@ def construir_grafico_1d(
         col=1,
     )
 
+    # Etiquetas internas discretas en paneles inferiores (sustituyen títulos rotados en eje Y)
+    fig.add_annotation(
+        x=0.008,
+        y=0.94,
+        xref="x2 domain",
+        yref="y2 domain",
+        text="Volumen · Prom. 20d",
+        showarrow=False,
+        xanchor="left",
+        yanchor="top",
+        font=dict(size=11, color="#94A3B8"),
+    )
+    fig.add_annotation(
+        x=0.008,
+        y=0.94,
+        xref="x3 domain",
+        yref="y3 domain",
+        text="RSI (14) · 35 / 50 / 70",
+        showarrow=False,
+        xanchor="left",
+        yanchor="top",
+        font=dict(size=11, color="#94A3B8"),
+    )
+
     aplicar_layout_plotly_oscuro(
         fig,
-        altura=690 if n_velas >= 85 else 630,
+        altura=altura_total,
         titulo=titulo_custom or f"{ticker} · Gráfico Diario 1D (Precio · Volumen · RSI 14)",
     )
     fig.update_layout(
@@ -1679,10 +1824,11 @@ def construir_grafico_1d(
         xaxis3_rangeslider_visible=False,
         hovermode="x unified",
         hoverlabel=dict(bgcolor="#0F1522", bordercolor="#2B3852", font=dict(color="#F0F6FC", size=12)),
-        legend=dict(orientation="h", yanchor="top", y=-0.08, xanchor="center", x=0.5),
-        margin=dict(l=58, r=22, t=50, b=76),
+        legend=dict(orientation="h", yanchor="top", y=-0.075, xanchor="center", x=0.5),
+        margin=dict(l=18, r=72, t=50, b=76),
     )
     fig.update_xaxes(
+        range=[fecha_ini_x, fecha_fin_x],
         rangebreaks=[dict(bounds=["sat", "mon"])],
         showspikes=True,
         spikemode="across",
@@ -1691,10 +1837,22 @@ def construir_grafico_1d(
         spikethickness=1,
         spikedash="dot",
     )
-    fig.update_yaxes(title_text="Precio (USD)", gridcolor="#232836", row=1, col=1)
-    fig.update_yaxes(title_text="Volumen", showgrid=False, row=2, col=1)
     fig.update_yaxes(
-        title_text="RSI (14)",
+        side="right",
+        tickprefix="$",
+        range=[y_min_plot, y_max_plot],
+        gridcolor="#232836",
+        row=1,
+        col=1,
+    )
+    fig.update_yaxes(
+        side="right",
+        showgrid=False,
+        row=2,
+        col=1,
+    )
+    fig.update_yaxes(
+        side="right",
         range=[0, 100],
         tickvals=[35, 50, 70],
         showgrid=False,
