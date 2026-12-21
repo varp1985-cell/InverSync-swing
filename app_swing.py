@@ -1225,11 +1225,9 @@ def render_controles_grafico_1d(
     compacto: bool = False,
 ) -> Dict[str, Any]:
     """
-    Barra modular de ventana temporal (3M · 6M · 1A · 2A) e interruptores de capas:
-    - EMAs 8/21/50: ON por defecto
-    - Canal ±1.5σ: ON por defecto
-    - Sombreado SL/TP1: ON por defecto
-    - Niveles S/R: OFF por defecto (mantiene la clave 'sr_horizontales_activo')
+    Barra modular en 2 filas sin recortes de texto ni íconos pegados al borde:
+    - Fila 1: Selector temporal (3M · 6M · 1A · 2A)
+    - Fila 2: 6 interruptores persistentes (EMAs, Canal ±1.5σ, Zonas SL/TP, Niveles S/R, Señales, Earnings E)
     """
     opciones_v = list(VENTANAS_GRAFICO_1D.keys())
     key_win_state = f"ventana_1d_{prefijo}"
@@ -1242,25 +1240,26 @@ def render_controles_grafico_1d(
     canal_val = bool(st.session_state.get("capa_canal_activa", True))
     somb_val = bool(st.session_state.get("capa_sombreado_activa", True))
     sr_val = bool(st.session_state.get("sr_horizontales_activo", False))
+    sig_val = bool(st.session_state.get("capa_senales_activa", True))
+    earn_val = bool(st.session_state.get("capa_earnings_activa", True))
 
-    def _radio_win() -> str:
-        return str(
-            st.radio(
-                "Ventana",
-                options=opciones_v,
-                index=opciones_v.index(win_actual),
-                horizontal=True,
-                label_visibility="collapsed",
-                key=f"rad_win_{prefijo}",
-                on_change=_sync_estado_sesion,
-                args=(f"rad_win_{prefijo}", key_win_state, False),
-            )
+    win_sel = str(
+        st.radio(
+            "Ventana temporal",
+            options=opciones_v,
+            index=opciones_v.index(win_actual),
+            horizontal=True,
+            label_visibility="collapsed",
+            key=f"rad_win_{prefijo}",
+            on_change=_sync_estado_sesion,
+            args=(f"rad_win_{prefijo}", key_win_state, False),
         )
+    )
 
     def _tog_emas() -> bool:
         return bool(
             st.toggle(
-                "EMAs 8/21/50",
+                "EMAs",
                 value=emas_val,
                 key=f"tog_emas_{prefijo}",
                 on_change=_sync_estado_sesion,
@@ -1284,7 +1283,7 @@ def render_controles_grafico_1d(
     def _tog_somb() -> bool:
         return bool(
             st.toggle(
-                "Sombreado SL/TP1",
+                "Zonas SL/TP",
                 value=somb_val,
                 key=f"tog_somb_{prefijo}",
                 on_change=_sync_estado_sesion,
@@ -1305,31 +1304,59 @@ def render_controles_grafico_1d(
             )
         )
 
+    def _tog_sig() -> bool:
+        return bool(
+            st.toggle(
+                "Señales",
+                value=sig_val,
+                key=f"tog_sig_{prefijo}",
+                on_change=_sync_estado_sesion,
+                args=(f"tog_sig_{prefijo}", "capa_senales_activa", True),
+                help="Marca con triángulos/diamantes las velas pasadas donde se activó la estrategia (cruce 3 EMAs, rebote -1.5σ o doble confirmación).",
+            )
+        )
+
+    def _tog_earn() -> bool:
+        return bool(
+            st.toggle(
+                "Earnings E",
+                value=earn_val,
+                key=f"tog_earn_{prefijo}",
+                on_change=_sync_estado_sesion,
+                args=(f"tog_earn_{prefijo}", "capa_earnings_activa", True),
+                help="Consulta la próxima fecha estimada de reporte trimestral y traza una línea vertical ámbar (E) si cae en la ventana visible.",
+            )
+        )
+
     if compacto:
-        r1_w, r1_sr = st.columns([1.8, 1.0])
-        with r1_w:
-            win_sel = _radio_win()
-        with r1_sr:
-            mostrar_sr = _tog_sr()
-        r2_e, r2_c, r2_z = st.columns([1.0, 1.0, 1.15])
-        with r2_e:
+        c1, c2, c3 = st.columns(3)
+        with c1:
             mostrar_emas = _tog_emas()
-        with r2_c:
+        with c2:
             mostrar_canal = _tog_canal()
-        with r2_z:
+        with c3:
             sombrear_zonas = _tog_somb()
+        c4, c5, c6 = st.columns(3)
+        with c4:
+            mostrar_sr = _tog_sr()
+        with c5:
+            mostrar_senales = _tog_sig()
+        with c6:
+            mostrar_earnings = _tog_earn()
     else:
-        col_win, col_e, col_c, col_z, col_sr = st.columns([1.55, 0.92, 0.95, 1.12, 0.92])
-        with col_win:
-            win_sel = _radio_win()
-        with col_e:
+        c1, c2, c3, c4, c5, c6 = st.columns([0.85, 1.12, 1.10, 1.05, 0.92, 1.08])
+        with c1:
             mostrar_emas = _tog_emas()
-        with col_c:
+        with c2:
             mostrar_canal = _tog_canal()
-        with col_z:
+        with c3:
             sombrear_zonas = _tog_somb()
-        with col_sr:
+        with c4:
             mostrar_sr = _tog_sr()
+        with c5:
+            mostrar_senales = _tog_sig()
+        with c6:
+            mostrar_earnings = _tog_earn()
 
     return {
         "ventana": win_sel,
@@ -1338,6 +1365,8 @@ def render_controles_grafico_1d(
         "mostrar_canal": mostrar_canal,
         "sombrear_zonas": sombrear_zonas,
         "mostrar_sr": mostrar_sr,
+        "mostrar_senales": mostrar_senales,
+        "mostrar_earnings": mostrar_earnings,
     }
 
 
@@ -1353,6 +1382,202 @@ def _calcular_margen_derecho_bdays(n_barras_vis: int) -> int:
     if n_barras_vis <= 280:
         return max(34, int(round(n_barras_vis * 0.15)))
     return min(72, max(48, int(round(n_barras_vis * 0.14))))
+
+
+def _al_mismo_tz(ts_val: pd.Timestamp, ref_idx: pd.DatetimeIndex) -> pd.Timestamp:
+    """Alinea la zona horaria de una fecha externa con el índice del DataFrame de velas."""
+    ts = pd.Timestamp(ts_val)
+    if ref_idx.tz is not None:
+        if ts.tzinfo is None:
+            return ts.tz_localize(ref_idx.tz)
+        return ts.tz_convert(ref_idx.tz)
+    if ts.tzinfo is not None:
+        return ts.tz_localize(None)
+    return ts
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def obtener_proximo_earnings(ticker: str) -> Dict[str, Any]:
+    """
+    Consulta la fecha estimada del próximo reporte trimestral (Earnings) vía Yahoo Finance.
+    Se almacena en caché 24h para no ralentizar cambios de ventana o interruptores.
+    """
+    vacio: Dict[str, Any] = {"disponible": False}
+    tk = str(ticker or "").strip().upper()
+    if not tk:
+        return vacio
+
+    try:
+        import yfinance as yf
+    except Exception:
+        return vacio
+
+    hoy = pd.Timestamp.today().normalize()
+    candidatas: List[pd.Timestamp] = []
+
+    def _normalizar_fecha(raw: Any) -> Optional[pd.Timestamp]:
+        if raw is None:
+            return None
+        try:
+            ts = pd.to_datetime(raw)
+            if pd.isna(ts):
+                return None
+            if getattr(ts, "tzinfo", None) is not None:
+                try:
+                    ts = ts.tz_convert("America/New_York").tz_localize(None)
+                except Exception:
+                    ts = ts.tz_localize(None)
+            return ts.normalize()
+        except Exception:
+            return None
+
+    try:
+        t_obj = yf.Ticker(tk)
+    except Exception:
+        return vacio
+
+    # Fuente 1: calendar (dict o DataFrame según versión de yfinance)
+    try:
+        cal = t_obj.calendar
+        valores_raw: List[Any] = []
+        if isinstance(cal, dict):
+            ev = cal.get("Earnings Date")
+            if isinstance(ev, (list, tuple, pd.Series, np.ndarray)):
+                valores_raw.extend(list(ev))
+            elif ev is not None:
+                valores_raw.append(ev)
+        elif isinstance(cal, pd.DataFrame) and not cal.empty:
+            if "Earnings Date" in cal.index:
+                valores_raw.extend(list(cal.loc["Earnings Date"].values.ravel()))
+            elif "Earnings Date" in cal.columns:
+                valores_raw.extend(list(cal["Earnings Date"].values.ravel()))
+        for v in valores_raw:
+            ts_ok = _normalizar_fecha(v)
+            if ts_ok is not None and ts_ok >= hoy:
+                candidatas.append(ts_ok)
+    except Exception:
+        pass
+
+    # Fuente 2 (respaldo): get_earnings_dates(limit=6)
+    if not candidatas:
+        try:
+            ed = t_obj.get_earnings_dates(limit=6)
+            if isinstance(ed, pd.DataFrame) and not ed.empty:
+                for idx_d in ed.index:
+                    ts_ok = _normalizar_fecha(idx_d)
+                    if ts_ok is not None and ts_ok >= hoy:
+                        candidatas.append(ts_ok)
+        except Exception:
+            pass
+
+    if not candidatas:
+        return vacio
+
+    fecha_e = min(candidatas)
+    dias_cal = int((fecha_e - hoy).days)
+    try:
+        sesiones_hab = int(len(pd.bdate_range(start=hoy + pd.Timedelta(days=1), end=fecha_e))) if fecha_e > hoy else 0
+    except Exception:
+        sesiones_hab = max(0, int(round(dias_cal * 5 / 7)))
+
+    return {
+        "disponible": True,
+        "fecha": fecha_e.strftime("%Y-%m-%d"),
+        "fecha_corta": fecha_e.strftime("%d %b %Y"),
+        "fecha_ts": fecha_e,
+        "dias_calendario": dias_cal,
+        "sesiones_habiles": sesiones_hab,
+        "alerta_20d": sesiones_hab <= 20,
+    }
+
+
+def _contar_senales_ventana(df_1d: pd.DataFrame, n_velas: int) -> Dict[str, int]:
+    """Cuenta las huellas de señales en la ventana visible para el resumen superior."""
+    if df_1d is None or df_1d.empty:
+        return {"ema": 0, "roja": 0, "doble": 0}
+    df_ind = calcular_indicadores_1d(df_1d).tail(max(10, int(n_velas)))
+    sig_ema = (
+        df_ind["SIG_EMA_CRUCE"].fillna(False).astype(bool)
+        if "SIG_EMA_CRUCE" in df_ind.columns
+        else pd.Series(False, index=df_ind.index)
+    )
+    sig_roja = (
+        df_ind["SIG_ZONA_ROJA_GIRO"].fillna(False).astype(bool)
+        if "SIG_ZONA_ROJA_GIRO" in df_ind.columns
+        else pd.Series(False, index=df_ind.index)
+    )
+    doble = sig_ema & sig_roja
+    return {
+        "ema": int((sig_ema & ~doble).sum()),
+        "roja": int((sig_roja & ~doble).sum()),
+        "doble": int(doble.sum()),
+    }
+
+
+def _formatear_resumen_capas_html(
+    niveles_sr: Dict[str, List[Dict[str, Any]]],
+    mostrar_sr: bool,
+    mostrar_senales: bool,
+    conteo_sig: Dict[str, int],
+    mostrar_earnings: bool,
+    info_earnings: Optional[Dict[str, Any]],
+) -> str:
+    """Resumen compacto con Earnings (E), conteo de señales previas y S/R activos."""
+    partes: List[str] = []
+
+    if mostrar_earnings:
+        if info_earnings and info_earnings.get("disponible"):
+            f_txt = html.escape(str(info_earnings.get("fecha_corta", "")))
+            dias_c = int(info_earnings.get("dias_calendario", 0))
+            ses_h = int(info_earnings.get("sesiones_habiles", 0))
+            if info_earnings.get("alerta_20d"):
+                partes.append(
+                    f'<span style="color:#FDE68A;background:rgba(245,158,11,0.16);border:1px solid rgba(251,191,36,0.45);border-radius:6px;padding:1px 7px;">'
+                    f'<b>⚠ Earnings (E):</b> <span class="mono">{f_txt}</span> · {dias_c}d ({ses_h} ses. — dentro del horizonte Swing)</span>'
+                )
+            else:
+                partes.append(
+                    f'<span><b style="color:#FBBF24;">Earnings (E):</b> <span class="mono">{f_txt}</span> '
+                    f'<span style="color:#6E7681;">(en {dias_c}d / ~{ses_h} ses.)</span></span>'
+                )
+        else:
+            partes.append('<span style="color:#6E7681;"><b>Earnings (E):</b> Sin fecha confirmada</span>')
+
+    if mostrar_senales:
+        c_e = int(conteo_sig.get("ema", 0))
+        c_r = int(conteo_sig.get("roja", 0))
+        c_d = int(conteo_sig.get("doble", 0))
+        partes.append(
+            '<span><b style="color:#CBD5E1;">Señales en ventana:</b> '
+            f'<span class="mono" style="color:#10B981;">▲ {c_e} EMA</span> · '
+            f'<span class="mono" style="color:#38BDF8;">▲ {c_r} -1.5σ</span> · '
+            f'<span class="mono" style="color:#FBBF24;">◆ {c_d} Doble</span></span>'
+        )
+
+    if mostrar_sr:
+        res = niveles_sr.get("resistencias", [])
+        sup = niveles_sr.get("soportes", [])
+        txt_r = (
+            " · ".join(f'${n["precio"]:,.2f} <span style="color:#6E7681;">({n["fecha"].strftime("%d %b")})</span>' for n in res)
+            if res
+            else "Sin techos"
+        )
+        txt_s = (
+            " · ".join(f'${n["precio"]:,.2f} <span style="color:#6E7681;">({n["fecha"].strftime("%d %b")})</span>' for n in sup)
+            if sup
+            else "Sin pisos"
+        )
+        partes.append(f'<span><b style="color:#34D399;">Techos:</b> <span class="mono">{txt_r}</span></span>')
+        partes.append(f'<span><b style="color:#F87171;">Pisos:</b> <span class="mono">{txt_s}</span></span>')
+
+    if not partes:
+        return ""
+
+    return (
+        '<div style="padding:2px 0 6px 0;font-size:12px;color:#CBD5E1;display:flex;flex-wrap:wrap;align-items:center;gap:12px;">'
+        + "".join(partes)
+        + "</div>"
+    )
 
 
 def _agrupar_niveles_pivote(
@@ -1537,13 +1762,16 @@ def construir_grafico_1d(
     niveles_sr: Optional[Dict[str, List[Dict[str, Any]]]] = None,
     mostrar_emas: bool = True,
     mostrar_canal: bool = True,
+    mostrar_senales: bool = True,
+    mostrar_earnings: bool = True,
+    info_earnings: Optional[Dict[str, Any]] = None,
 ) -> go.Figure:
     """
     Gráfico diario 1D estilo terminal institucional (TradingView):
     - 3 pisos: Precio (60%), Volumen + Prom. 20d (20%) y RSI 14 (20%).
     - Escala en el eje derecho con prefijo $.
     - Margen futuro adaptativo a la derecha con etiquetas píldora anti-colisión.
-    - Capas conmutables: EMAs 8/21/50, Canal ±1.5σ, Sombreado SL/TP1 y Niveles S/R.
+    - Capas conmutables: EMAs, Canal ±1.5σ, Zonas SL/TP, Niveles S/R, Señales previas y Earnings (E).
     """
     df_ind_full = calcular_indicadores_1d(df_1d).copy()
     if "Volume" in df_ind_full.columns:
@@ -1569,6 +1797,28 @@ def construir_grafico_1d(
     fecha_fin_x = fechas_futuras[-1]
     fecha_ini_x = primera_fecha - pd.Timedelta(days=1)
 
+    # Máscaras de señales previas (para markers y auto-escalado)
+    if "ATR_14" in df_ind.columns:
+        atr_serie = pd.to_numeric(df_ind["ATR_14"], errors="coerce").fillna(df_ind["Close"] * 0.02)
+    else:
+        atr_serie = df_ind["Close"] * 0.02
+    offset_sig = np.maximum(atr_serie * 0.48, df_ind["Close"] * 0.008)
+
+    sig_ema_mask = (
+        df_ind["SIG_EMA_CRUCE"].fillna(False).astype(bool)
+        if "SIG_EMA_CRUCE" in df_ind.columns
+        else pd.Series(False, index=df_ind.index)
+    )
+    sig_roja_mask = (
+        df_ind["SIG_ZONA_ROJA_GIRO"].fillna(False).astype(bool)
+        if "SIG_ZONA_ROJA_GIRO" in df_ind.columns
+        else pd.Series(False, index=df_ind.index)
+    )
+    sig_doble_mask = sig_ema_mask & sig_roja_mask
+    sig_ema_solo = sig_ema_mask & ~sig_doble_mask
+    sig_roja_solo = sig_roja_mask & ~sig_doble_mask
+    hay_senales = bool(mostrar_senales and (sig_ema_solo.any() or sig_roja_solo.any() or sig_doble_mask.any()))
+
     fig = make_subplots(
         rows=3,
         cols=1,
@@ -1591,6 +1841,11 @@ def construir_grafico_1d(
             if not serie_ok.empty:
                 y_vals.extend([float(serie_ok.min()), float(serie_ok.max())])
 
+    if hay_senales:
+        any_sig = sig_ema_solo | sig_roja_solo | sig_doble_mask
+        min_sig_y = float((df_ind.loc[any_sig, "Low"] - offset_sig.loc[any_sig]).min())
+        y_vals.append(min_sig_y)
+
     for v_ref in [entry_ref, precio_vivo, stop_sug, tp1_2r, tp2_3r]:
         if v_ref is not None and v_ref > 0:
             y_vals.append(float(v_ref))
@@ -1609,7 +1864,7 @@ def construir_grafico_1d(
     if y_vals:
         y_raw_min = min(y_vals)
         y_raw_max = max(y_vals)
-        pad_y = max(0.5, (y_raw_max - y_raw_min) * 0.065)
+        pad_y = max(0.5, (y_raw_max - y_raw_min) * 0.068)
         y_min_plot = y_raw_min - pad_y
         y_max_plot = y_raw_max + pad_y
     else:
@@ -1633,7 +1888,7 @@ def construir_grafico_1d(
         col=1,
     )
 
-    # ---- ZONAS SOMBREADAS SL / TP1 (DESPUÉS DE LA TRAZA, layer="below") ----
+    # ---- ZONAS SOMBREADAS SL / TP1 ----
     if sombrear_zonas and entry_ref and stop_sug and tp1_2r and tp1_2r > entry_ref > stop_sug:
         fig.add_shape(
             type="rect",
@@ -1660,7 +1915,7 @@ def construir_grafico_1d(
             col=1,
         )
 
-    # ---- CAPA EMAs 8 / 21 / 50 (OPCIONAL ON/OFF) ----
+    # ---- CAPA EMAs 8 / 21 / 50 ----
     if mostrar_emas:
         fig.add_trace(
             go.Scatter(
@@ -1699,7 +1954,7 @@ def construir_grafico_1d(
             col=1,
         )
 
-    # ---- CAPA CANAL ESTADÍSTICO ±1.5σ (OPCIONAL ON/OFF) ----
+    # ---- CAPA CANAL ESTADÍSTICO ±1.5σ ----
     if mostrar_canal:
         fig.add_trace(
             go.Scatter(
@@ -1726,9 +1981,65 @@ def construir_grafico_1d(
             col=1,
         )
 
+    # ---- CAPA HUELLAS DE SEÑALES PREVIAS (TRIÁNGULOS / DIAMANTE BAJO VELAS) ----
+    if hay_senales:
+        leyenda_sig_puesta = False
+        rsi_safe = (
+            pd.to_numeric(df_ind["RSI_14"], errors="coerce").fillna(50.0)
+            if "RSI_14" in df_ind.columns
+            else pd.Series(50.0, index=df_ind.index)
+        )
+        z_safe = (
+            pd.to_numeric(df_ind["Z_SCORE"], errors="coerce").fillna(0.0)
+            if "Z_SCORE" in df_ind.columns
+            else pd.Series(0.0, index=df_ind.index)
+        )
+
+        grupos_sig = [
+            (sig_ema_solo, "Cruce 3 EMAs", "triangle-up", 8.0, "#10B981"),
+            (sig_roja_solo, "Rebote -1.5σ", "triangle-up", 8.0, "#38BDF8"),
+            (sig_doble_mask, "Doble Confirmación", "diamond", 9.0, "#FBBF24"),
+        ]
+        for mask_s, label_s, symbol_s, size_s, color_s in grupos_sig:
+            if not mask_s.any():
+                continue
+            sub = df_ind.loc[mask_s]
+            ys_m = (sub["Low"] - offset_sig.loc[mask_s]).astype(float)
+            cd = np.column_stack(
+                [
+                    sub["Close"].to_numpy(dtype=float),
+                    rsi_safe.loc[mask_s].to_numpy(dtype=float),
+                    z_safe.loc[mask_s].to_numpy(dtype=float),
+                ]
+            )
+            fig.add_trace(
+                go.Scatter(
+                    x=sub.index,
+                    y=ys_m,
+                    mode="markers",
+                    name="Señales 1D",
+                    legendgroup="sig_hist",
+                    showlegend=(not leyenda_sig_puesta),
+                    marker=dict(
+                        symbol=symbol_s,
+                        size=size_s,
+                        color=color_s,
+                        line=dict(color="#0B0F17", width=1.0),
+                    ),
+                    customdata=cd,
+                    hovertemplate=(
+                        f"<b>{label_s}</b> · Cierre $%{{customdata[0]:,.2f}} "
+                        "(RSI %{customdata[1]:.1f} · Z %{customdata[2]:+.2f}σ)<extra></extra>"
+                    ),
+                ),
+                row=1,
+                col=1,
+            )
+            leyenda_sig_puesta = True
+
     pildoras_derecha: List[Dict[str, Any]] = []
 
-    # ---- CAPA NIVELES HORIZONTALES S/R (OPCIONAL ON/OFF) ----
+    # ---- CAPA NIVELES HORIZONTALES S/R ----
     if mostrar_sr and not df_ind.empty:
         for es_res, clave_sr, nom_leyenda, grp_leyenda, color_ln, bg_pill, pref_lbl in [
             (True, "resistencias", "Techos Pendientes (R)", "sr_res", "#34D399", "#0F2E22", "R"),
@@ -1924,7 +2235,7 @@ def construir_grafico_1d(
         col=1,
     )
 
-    # ---- PISO 3: RSI (14) + BANDAS 35 / 50 / 70 (LÍNEAS DESPUÉS DE LA TRAZA) ----
+    # ---- PISO 3: RSI (14) + BANDAS 35 / 50 / 70 ----
     fig.add_trace(
         go.Scatter(
             x=df_ind.index,
@@ -1949,6 +2260,41 @@ def construir_grafico_1d(
     fig.add_hline(y=70, line_dash="dash", line_color="rgba(248, 113, 113, 0.78)", line_width=1.0, row=3, col=1)
     fig.add_hline(y=50, line_dash="dot", line_color="rgba(148, 163, 184, 0.35)", line_width=0.9, row=3, col=1)
     fig.add_hline(y=35, line_dash="dash", line_color="rgba(52, 211, 153, 0.78)", line_width=1.0, row=3, col=1)
+
+    # ---- CAPA EARNINGS (E): LÍNEA VERTICAL ÁMBAR EN LOS 3 PISOS ----
+    if mostrar_earnings and info_earnings and info_earnings.get("disponible"):
+        f_earn_raw = info_earnings.get("fecha_ts")
+        if f_earn_raw is not None:
+            f_earn = _al_mismo_tz(f_earn_raw, df_ind.index)
+            if fecha_ini_x <= f_earn <= fecha_fin_x:
+                for xref_i, yref_i in [("x", "y domain"), ("x2", "y2 domain"), ("x3", "y3 domain")]:
+                    fig.add_shape(
+                        type="line",
+                        x0=f_earn,
+                        x1=f_earn,
+                        y0=0.0,
+                        y1=1.0,
+                        xref=xref_i,
+                        yref=yref_i,
+                        line=dict(color="#F59E0B", width=1.4, dash="dash"),
+                        layer="below",
+                    )
+                f_earn_lbl = f_earn.strftime("%d %b")
+                fig.add_annotation(
+                    x=f_earn,
+                    y=1.01,
+                    xref="x",
+                    yref="y domain",
+                    text=f"<b>E</b> · {f_earn_lbl}",
+                    showarrow=False,
+                    xanchor="center",
+                    yanchor="bottom",
+                    font=dict(size=10.5, color="#111827", family="JetBrains Mono, Consolas, monospace"),
+                    bgcolor="#F59E0B",
+                    bordercolor="#FDE68A",
+                    borderwidth=1,
+                    borderpad=3,
+                )
 
     # Etiquetas internas discretas en paneles inferiores
     fig.add_annotation(
@@ -1986,7 +2332,7 @@ def construir_grafico_1d(
         hovermode="x unified",
         hoverlabel=dict(bgcolor="#0F1522", bordercolor="#2B3852", font=dict(color="#F0F6FC", size=12)),
         legend=dict(orientation="h", yanchor="top", y=-0.075, xanchor="center", x=0.5),
-        margin=dict(l=18, r=72, t=50, b=76),
+        margin=dict(l=18, r=72, t=58, b=76),
     )
     fig.update_xaxes(
         range=[fecha_ini_x, fecha_fin_x],
@@ -2911,7 +3257,7 @@ elif estacion_activa == "analisis":
             """
         )
 
-        # Gráfico 1D visible por defecto en esta estación (ventana + capas persistentes)
+        # Gráfico 1D visible por defecto en esta estación (ventana + 6 capas persistentes)
         with st.expander(
             f"📊 Gráfico Diario 1D — {tk_boleta} ({nombre_emp_b}) · Niveles Entrada / SL / TP1 / TP2",
             expanded=True,
@@ -2923,7 +3269,26 @@ elif estacion_activa == "analisis":
                 if cfg_g_b["mostrar_sr"]
                 else {"resistencias": [], "soportes": []}
             )
-            md_html(_formatear_resumen_sr_html(niveles_sr_b, cfg_g_b["mostrar_sr"]))
+            conteo_sig_b = (
+                _contar_senales_ventana(df_b, cfg_g_b["n_velas"])
+                if cfg_g_b["mostrar_senales"]
+                else {"ema": 0, "roja": 0, "doble": 0}
+            )
+            info_earn_b = (
+                obtener_proximo_earnings(tk_boleta)
+                if cfg_g_b["mostrar_earnings"]
+                else {"disponible": False}
+            )
+            resumen_capas_b = _formatear_resumen_capas_html(
+                niveles_sr=niveles_sr_b,
+                mostrar_sr=cfg_g_b["mostrar_sr"],
+                mostrar_senales=cfg_g_b["mostrar_senales"],
+                conteo_sig=conteo_sig_b,
+                mostrar_earnings=cfg_g_b["mostrar_earnings"],
+                info_earnings=info_earn_b,
+            )
+            if resumen_capas_b:
+                md_html(resumen_capas_b)
 
             fig_prep = construir_grafico_1d(
                 ticker=tk_boleta,
@@ -2940,9 +3305,11 @@ elif estacion_activa == "analisis":
                 niveles_sr=niveles_sr_b,
                 mostrar_emas=cfg_g_b["mostrar_emas"],
                 mostrar_canal=cfg_g_b["mostrar_canal"],
+                mostrar_senales=cfg_g_b["mostrar_senales"],
+                mostrar_earnings=cfg_g_b["mostrar_earnings"],
+                info_earnings=info_earn_b,
             )
             st.plotly_chart(fig_prep, use_container_width=True)
-
         huella_tm = (
             tk_boleta,
             round(entry_in, 2),
@@ -3301,7 +3668,26 @@ elif estacion_activa == "seguimiento":
                     if cfg_g_mon["mostrar_sr"]
                     else {"resistencias": [], "soportes": []}
                 )
-                md_html(_formatear_resumen_sr_html(niveles_sr_mon, cfg_g_mon["mostrar_sr"]))
+                conteo_sig_mon = (
+                    _contar_senales_ventana(df_mon, cfg_g_mon["n_velas"])
+                    if cfg_g_mon["mostrar_senales"]
+                    else {"ema": 0, "roja": 0, "doble": 0}
+                )
+                info_earn_mon = (
+                    obtener_proximo_earnings(tk_mon)
+                    if cfg_g_mon["mostrar_earnings"]
+                    else {"disponible": False}
+                )
+                resumen_capas_mon = _formatear_resumen_capas_html(
+                    niveles_sr=niveles_sr_mon,
+                    mostrar_sr=cfg_g_mon["mostrar_sr"],
+                    mostrar_senales=cfg_g_mon["mostrar_senales"],
+                    conteo_sig=conteo_sig_mon,
+                    mostrar_earnings=cfg_g_mon["mostrar_earnings"],
+                    info_earnings=info_earn_mon,
+                )
+                if resumen_capas_mon:
+                    md_html(resumen_capas_mon)
 
                 fig_mon = construir_grafico_1d(
                     ticker=tk_mon,
@@ -3318,6 +3704,9 @@ elif estacion_activa == "seguimiento":
                     niveles_sr=niveles_sr_mon,
                     mostrar_emas=cfg_g_mon["mostrar_emas"],
                     mostrar_canal=cfg_g_mon["mostrar_canal"],
+                    mostrar_senales=cfg_g_mon["mostrar_senales"],
+                    mostrar_earnings=cfg_g_mon["mostrar_earnings"],
+                    info_earnings=info_earn_mon,
                 )
                 st.plotly_chart(fig_mon, use_container_width=True)
             else:
