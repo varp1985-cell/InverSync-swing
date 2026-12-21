@@ -1,6 +1,99 @@
 import math
-from typing import Any, Dict, List, Optional
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Set
 import pandas as pd
+
+try:
+    from zoneinfo import ZoneInfo
+    _TZ_NY = ZoneInfo("America/New_York")
+except Exception:
+    _TZ_NY = timezone(timedelta(hours=-5))
+
+
+def hoy_mercado_ny() -> date:
+    """Devuelve la fecha calendario actual en horario de Nueva York (EST/EDT)."""
+    return datetime.now(_TZ_NY).date()
+
+
+def _fecha_observada_nyse(d: date) -> date:
+    """Regla NYSE: sábado pasa al viernes previo; domingo pasa al lunes siguiente."""
+    if d.weekday() == 5:
+        return d - timedelta(days=1)
+    if d.weekday() == 6:
+        return d + timedelta(days=1)
+    return d
+
+
+def _n_esimo_dia_semana(anio: int, mes: int, dia_semana: int, n: int) -> date:
+    """Devuelve el n-ésimo (o último si n == -1) día de la semana (lunes=0..domingo=6)."""
+    if n > 0:
+        d = date(anio, mes, 1)
+        delta = (dia_semana - d.weekday()) % 7
+        return d + timedelta(days=delta + 7 * (n - 1))
+    sig_mes = date(anio + 1, 1, 1) if mes == 12 else date(anio, mes + 1, 1)
+    d = sig_mes - timedelta(days=1)
+    delta = (d.weekday() - dia_semana) % 7
+    return d - timedelta(days=delta)
+
+
+def _viernes_santo(anio: int) -> date:
+    """Algoritmo gregoriano (Meeus/Jones/Butcher) para calcular Viernes Santo."""
+    a = anio % 19
+    b = anio // 100
+    c = anio % 100
+    d = b // 4
+    e = b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i = c // 4
+    k = c % 4
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    mes = (h + l - 7 * m + 114) // 31
+    dia = ((h + l - 7 * m + 114) % 31) + 1
+    return date(anio, mes, dia) - timedelta(days=2)
+
+
+def obtener_feriados_nyse(anio_ini: int, anio_fin: int) -> Set[date]:
+    """Devuelve los feriados oficiales de cierre total de NYSE entre anio_ini y anio_fin."""
+    feriados: Set[date] = set()
+    for anio in range(anio_ini, anio_fin + 1):
+        # NYSE no observa Año Nuevo el 31 de diciembre si el 1 de enero cae sábado
+        anio_nuevo = date(anio, 1, 1)
+        if anio_nuevo.weekday() != 5:
+            feriados.add(_fecha_observada_nyse(anio_nuevo))
+        feriados.add(_n_esimo_dia_semana(anio, 1, 0, 3))         # MLK Jr. Day
+        feriados.add(_n_esimo_dia_semana(anio, 2, 0, 3))         # Presidents' Day
+        feriados.add(_viernes_santo(anio))                       # Good Friday
+        feriados.add(_n_esimo_dia_semana(anio, 5, 0, -1))        # Memorial Day
+        feriados.add(_fecha_observada_nyse(date(anio, 6, 19)))   # Juneteenth
+        feriados.add(_fecha_observada_nyse(date(anio, 7, 4)))    # Independence Day
+        feriados.add(_n_esimo_dia_semana(anio, 9, 0, 1))         # Labor Day
+        feriados.add(_n_esimo_dia_semana(anio, 11, 3, 4))        # Thanksgiving Day
+        feriados.add(_fecha_observada_nyse(date(anio, 12, 25)))  # Christmas Day
+    return feriados
+
+
+def contar_sesiones_nyse(fecha_obj: date, fecha_base: Optional[date] = None) -> Dict[str, int]:
+    """
+    Calcula días calendario y sesiones hábiles reales de NYSE estrictamente posteriores
+    a fecha_base (en horario de Nueva York) hasta fecha_obj inclusive.
+    """
+    base = fecha_base if fecha_base is not None else hoy_mercado_ny()
+    dias_cal = int((fecha_obj - base).days)
+    if dias_cal <= 0:
+        return {"dias_calendario": dias_cal, "sesiones_habiles": 0}
+
+    feriados = obtener_feriados_nyse(base.year, fecha_obj.year)
+    sesiones = 0
+    cursor = base + timedelta(days=1)
+    while cursor <= fecha_obj:
+        if cursor.weekday() < 5 and cursor not in feriados:
+            sesiones += 1
+        cursor += timedelta(days=1)
+
+    return {"dias_calendario": dias_cal, "sesiones_habiles": sesiones}
 
 
 def detectar_gap_ultima_vela(df_1d: Optional[pd.DataFrame]) -> Dict[str, Any]:
@@ -43,8 +136,9 @@ def evaluar_orden_swing(
     max_por_sector: int = 2,
     max_peso_posicion_pct: float = 25.0,
     ratio_minimo: float = 2.0,
-    min_seniales_backtest: int = 5,
-    bloquear_backtest_negativo: bool = True,
+    earnings_info: Optional[Dict[str, Any]] = None,
+    horizonte_dias: int = 20,
+    sesiones_bloqueo_earnings: int = 5,
 ) -> Dict[str, Any]:
     """
     Audita una propuesta de operación Swing 1D, calcula el tamaño exacto en acciones enteras
@@ -166,11 +260,6 @@ def evaluar_orden_swing(
         msg = "Ejecuta primero la Time Machine (10,000 simulaciones) antes de habilitar el envío."
         bloqueos.append(msg)
         agregar_check("Filtro Time Machine", "🔴 BLOCK", msg)
-        agregar_check(
-            "Backtest Histórico (2A)",
-            "⚪ PENDIENTE",
-            "Se auditará automáticamente al ejecutar la Time Machine.",
-        )
     else:
         esp_r = float(tm_resultado.get("esperanza_r", 0.0))
         pct_obj = float(tm_resultado.get("pct_objetivo", 0.0))
@@ -185,35 +274,38 @@ def evaluar_orden_swing(
         else:
             agregar_check("Filtro Time Machine", "🟢 PASS", f"Ventaja favorable ({esp_r:+.3f}R | TP {pct_obj:.1f}%).")
 
-        # 9. Validación de Backtest Histórico Real (últimos 2 años)
+    # 9. Validación histórica real (Backtest 2 años)
+    if tm_resultado is None:
+        agregar_check(
+            "Backtest Histórico (2A)",
+            "⚪ PENDIENTE",
+            "Pendiente de auditar viabilidad estadística.",
+        )
+    else:
         bt = tm_resultado.get("backtest_real") or {}
         bt_total = int(bt.get("total", 0))
-        bt_obj = int(bt.get("objetivo", 0))
-        bt_stop = int(bt.get("stop", 0))
+        bt_tp = int(bt.get("objetivo", 0))
+        bt_sl = int(bt.get("stop", 0))
         bt_esp_r = float(bt.get("esperanza_r", 0.0))
 
-        if bt_total < min_seniales_backtest:
+        if bt_total < 5:
             msg = (
-                f"Muestra histórica reducida ({bt_total} señales en 2 años; ref. mín. {min_seniales_backtest}). "
-                f"Esperanza: {bt_esp_r:+.3f}R ({bt_obj} TP / {bt_stop} SL)."
+                f"Muestra pequeña ({bt_total} señales en 2 años: {bt_tp} TP / {bt_sl} SL | "
+                f"{bt_esp_r:+.3f}R). Operar con cautela."
             )
             alertas.append(msg)
             agregar_check("Backtest Histórico (2A)", "🟡 WARN", msg)
         elif bt_esp_r <= 0.0:
             msg = (
                 f"Esperanza histórica negativa o nula ({bt_esp_r:+.3f}R en {bt_total} señales: "
-                f"{bt_obj} TP / {bt_stop} SL). Patrón sin respaldo en 2 años."
+                f"{bt_tp} TP / {bt_sl} SL). Patrón sin respaldo en 2 años."
             )
-            if bloquear_backtest_negativo:
-                bloqueos.append(msg)
-                agregar_check("Backtest Histórico (2A)", "🔴 BLOCK", msg)
-            else:
-                alertas.append(msg)
-                agregar_check("Backtest Histórico (2A)", "🟡 WARN", msg)
-        elif bt_obj == 0:
+            bloqueos.append(msg)
+            agregar_check("Backtest Histórico (2A)", "🔴 BLOCK", msg)
+        elif bt_tp == 0:
             msg = (
-                f"Esperanza histórica positiva ({bt_esp_r:+.3f}R en {bt_total} señales), "
-                f"pero con 0 objetivos alcanzados dentro del horizonte ({bt_stop} SL)."
+                f"Esperanza positiva ({bt_esp_r:+.3f}R en {bt_total} señales), pero 0 TP completos "
+                f"alcanzados ({bt_sl} SL). Revisa objetivo."
             )
             alertas.append(msg)
             agregar_check("Backtest Histórico (2A)", "🟡 WARN", msg)
@@ -221,10 +313,48 @@ def evaluar_orden_swing(
             agregar_check(
                 "Backtest Histórico (2A)",
                 "🟢 PASS",
-                f"Historial favorable ({bt_esp_r:+.3f}R en {bt_total} señales: {bt_obj} TP / {bt_stop} SL).",
+                f"Respaldo histórico positivo ({bt_esp_r:+.3f}R en {bt_total} señales: {bt_tp} TP / {bt_sl} SL).",
             )
 
-    # 10. Alertas preventivas de microestructura (Gap bajista, amplitud de Stop, horario)
+    # 10. Regla preventiva de Calendario de Earnings (reporte trimestral)
+    hor_int = max(1, int(horizonte_dias))
+    if not earnings_info or not earnings_info.get("disponible"):
+        msg = "Fecha de próximo Earnings no confirmada; verifica manualmente el calendario trimestral antes de entrar."
+        alertas.append(msg)
+        agregar_check("Calendario de Earnings", "🟡 WARN", msg)
+    else:
+        f_txt = str(earnings_info.get("fecha_corta") or earnings_info.get("fecha") or "")
+        dias_c = int(earnings_info.get("dias_calendario", 0))
+        ses_h = int(earnings_info.get("sesiones_habiles", 0))
+
+        if ses_h <= int(sesiones_bloqueo_earnings):
+            if ses_h == 0:
+                msg = (
+                    f"Reporte trimestral HOY o inmediato ({f_txt}). "
+                    "Alto riesgo de gap nocturno capaz de saltarse el Stop Loss."
+                )
+            else:
+                msg = (
+                    f"Reporte trimestral inminente en {ses_h} ses. NYSE ({dias_c}d · {f_txt}). "
+                    f"Bloqueado por regla <= {int(sesiones_bloqueo_earnings)} sesiones."
+                )
+            bloqueos.append(msg)
+            agregar_check("Calendario de Earnings", "🔴 BLOCK", msg)
+        elif ses_h <= hor_int:
+            msg = (
+                f"Earnings ({f_txt}) en {ses_h} ses. NYSE ({dias_c}d), dentro de tu horizonte Swing ({hor_int} ses.). "
+                "Planifica salida o revisión antes del anuncio."
+            )
+            alertas.append(msg)
+            agregar_check("Calendario de Earnings", "🟡 WARN", msg)
+        else:
+            agregar_check(
+                "Calendario de Earnings",
+                "🟢 PASS",
+                f"Sin reporte en {hor_int} ses. NYSE. Próximo: {f_txt} (en {dias_c}d / {ses_h} ses. reales).",
+            )
+
+    # 11. Alertas preventivas de microestructura (Gap bajista, amplitud de Stop, horario)
     gap_info = detectar_gap_ultima_vela(df_1d)
     if gap_info["alerta_gap"]:
         msg = (
