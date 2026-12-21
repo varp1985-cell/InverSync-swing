@@ -1204,9 +1204,155 @@ def obtener_cotizaciones_alpaca_iex(
     return resultado
 
 
-def _sync_toggle_sr(widget_key: str) -> None:
-    """Mantiene sincronizado el estado ON/OFF de las líneas S/R aunque cambies de estación."""
-    st.session_state["sr_horizontales_activo"] = bool(st.session_state.get(widget_key, False))
+VENTANAS_GRAFICO_1D: Dict[str, int] = {
+    "3M": 63,
+    "6M": 126,
+    "1A": 252,
+    "2A": 504,
+}
+
+
+def _sync_estado_sesion(widget_key: str, state_key: str, es_bool: bool = True) -> None:
+    """Sincroniza controles del gráfico hacia claves persistentes de st.session_state."""
+    val = st.session_state.get(widget_key)
+    if val is not None:
+        st.session_state[state_key] = bool(val) if es_bool else str(val)
+
+
+def render_controles_grafico_1d(
+    prefijo: str,
+    ventana_default: str = "6M",
+    compacto: bool = False,
+) -> Dict[str, Any]:
+    """
+    Barra modular de ventana temporal (3M · 6M · 1A · 2A) e interruptores de capas:
+    - EMAs 8/21/50: ON por defecto
+    - Canal ±1.5σ: ON por defecto
+    - Sombreado SL/TP1: ON por defecto
+    - Niveles S/R: OFF por defecto (mantiene la clave 'sr_horizontales_activo')
+    """
+    opciones_v = list(VENTANAS_GRAFICO_1D.keys())
+    key_win_state = f"ventana_1d_{prefijo}"
+    win_actual = str(st.session_state.get(key_win_state, ventana_default))
+    if win_actual not in VENTANAS_GRAFICO_1D:
+        win_actual = ventana_default if ventana_default in VENTANAS_GRAFICO_1D else "6M"
+        st.session_state[key_win_state] = win_actual
+
+    emas_val = bool(st.session_state.get("capa_emas_activa", True))
+    canal_val = bool(st.session_state.get("capa_canal_activa", True))
+    somb_val = bool(st.session_state.get("capa_sombreado_activa", True))
+    sr_val = bool(st.session_state.get("sr_horizontales_activo", False))
+
+    def _radio_win() -> str:
+        return str(
+            st.radio(
+                "Ventana",
+                options=opciones_v,
+                index=opciones_v.index(win_actual),
+                horizontal=True,
+                label_visibility="collapsed",
+                key=f"rad_win_{prefijo}",
+                on_change=_sync_estado_sesion,
+                args=(f"rad_win_{prefijo}", key_win_state, False),
+            )
+        )
+
+    def _tog_emas() -> bool:
+        return bool(
+            st.toggle(
+                "EMAs 8/21/50",
+                value=emas_val,
+                key=f"tog_emas_{prefijo}",
+                on_change=_sync_estado_sesion,
+                args=(f"tog_emas_{prefijo}", "capa_emas_activa", True),
+                help="Muestra u oculta las medias móviles exponenciales de 8, 21 y 50 sesiones.",
+            )
+        )
+
+    def _tog_canal() -> bool:
+        return bool(
+            st.toggle(
+                "Canal ±1.5σ",
+                value=canal_val,
+                key=f"tog_canal_{prefijo}",
+                on_change=_sync_estado_sesion,
+                args=(f"tog_canal_{prefijo}", "capa_canal_activa", True),
+                help="Muestra u oculta las bandas diagonales de regresión (±1.5σ). Sugerencia: apágalo al activar S/R o en 1A/2A.",
+            )
+        )
+
+    def _tog_somb() -> bool:
+        return bool(
+            st.toggle(
+                "Sombreado SL/TP1",
+                value=somb_val,
+                key=f"tog_somb_{prefijo}",
+                on_change=_sync_estado_sesion,
+                args=(f"tog_somb_{prefijo}", "capa_sombreado_activa", True),
+                help="Muestra u oculta el sombreado verde/rojo entre Entrada, TP1 y Stop Loss.",
+            )
+        )
+
+    def _tog_sr() -> bool:
+        return bool(
+            st.toggle(
+                "Niveles S/R",
+                value=sr_val,
+                key=f"tog_sr_{prefijo}",
+                on_change=_sync_estado_sesion,
+                args=(f"tog_sr_{prefijo}", "sr_horizontales_activo", True),
+                help="Proyecta hasta 3 techos verdes (máximos no superados) y 3 pisos rojos (mínimos no perforados) con confirmación de 5 velas por lado.",
+            )
+        )
+
+    if compacto:
+        r1_w, r1_sr = st.columns([1.8, 1.0])
+        with r1_w:
+            win_sel = _radio_win()
+        with r1_sr:
+            mostrar_sr = _tog_sr()
+        r2_e, r2_c, r2_z = st.columns([1.0, 1.0, 1.15])
+        with r2_e:
+            mostrar_emas = _tog_emas()
+        with r2_c:
+            mostrar_canal = _tog_canal()
+        with r2_z:
+            sombrear_zonas = _tog_somb()
+    else:
+        col_win, col_e, col_c, col_z, col_sr = st.columns([1.55, 0.92, 0.95, 1.12, 0.92])
+        with col_win:
+            win_sel = _radio_win()
+        with col_e:
+            mostrar_emas = _tog_emas()
+        with col_c:
+            mostrar_canal = _tog_canal()
+        with col_z:
+            sombrear_zonas = _tog_somb()
+        with col_sr:
+            mostrar_sr = _tog_sr()
+
+    return {
+        "ventana": win_sel,
+        "n_velas": int(VENTANAS_GRAFICO_1D[win_sel]),
+        "mostrar_emas": mostrar_emas,
+        "mostrar_canal": mostrar_canal,
+        "sombrear_zonas": sombrear_zonas,
+        "mostrar_sr": mostrar_sr,
+    }
+
+
+def _calcular_margen_derecho_bdays(n_barras_vis: int) -> int:
+    """
+    Mantiene aire suficiente para las píldoras del lado derecho en cualquier zoom,
+    evitando que 2A genere ~6 meses de espacio vacío excesivo.
+    """
+    if n_barras_vis <= 80:
+        return max(18, int(round(n_barras_vis * 0.24)))
+    if n_barras_vis <= 150:
+        return max(22, int(round(n_barras_vis * 0.18)))
+    if n_barras_vis <= 280:
+        return max(34, int(round(n_barras_vis * 0.15)))
+    return min(72, max(48, int(round(n_barras_vis * 0.14))))
 
 
 def _agrupar_niveles_pivote(
@@ -1383,18 +1529,21 @@ def construir_grafico_1d(
     tp1_2r: float,
     tp2_3r: Optional[float] = None,
     entry_ref: Optional[float] = None,
-    n_velas: int = 100,
-    sombrear_zonas: bool = False,
+    n_velas: int = 126,
+    sombrear_zonas: bool = True,
     precio_vivo: Optional[float] = None,
     titulo_custom: Optional[str] = None,
     mostrar_sr: bool = False,
     niveles_sr: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    mostrar_emas: bool = True,
+    mostrar_canal: bool = True,
 ) -> go.Figure:
     """
     Gráfico diario 1D estilo terminal institucional (TradingView):
     - 3 pisos: Precio (60%), Volumen + Prom. 20d (20%) y RSI 14 (20%).
     - Escala en el eje derecho con prefijo $.
-    - Margen futuro vacío a la derecha (~25% de sesiones) con etiquetas píldora anti-colisión.
+    - Margen futuro adaptativo a la derecha con etiquetas píldora anti-colisión.
+    - Capas conmutables: EMAs 8/21/50, Canal ±1.5σ, Sombreado SL/TP1 y Niveles S/R.
     """
     df_ind_full = calcular_indicadores_1d(df_1d).copy()
     if "Volume" in df_ind_full.columns:
@@ -1403,7 +1552,7 @@ def construir_grafico_1d(
         df_ind_full["Volume"] = 0.0
     df_ind_full["VOL_MA20"] = df_ind_full["Volume"].rolling(window=20, min_periods=1).mean()
 
-    df_ind = df_ind_full.tail(n_velas).copy()
+    df_ind = df_ind_full.tail(max(10, int(n_velas))).copy()
     ultima_fecha = df_ind.index[-1]
     primera_fecha = df_ind.index[0]
     px_ref_sr = (
@@ -1412,12 +1561,12 @@ def construir_grafico_1d(
         else (float(df_ind["Close"].iloc[-1]) if not df_ind.empty else 0.0)
     )
 
-    # ---- MARGEN FUTURO A LA DERECHA (espacio libre para píldoras y proyección) ----
-    n_margen_bdays = max(21, int(round(len(df_ind) * 0.25)))
+    # ---- MARGEN FUTURO ADAPTATIVO A LA DERECHA ----
+    n_margen_bdays = _calcular_margen_derecho_bdays(len(df_ind))
     fechas_futuras = pd.bdate_range(start=ultima_fecha + pd.Timedelta(days=1), periods=n_margen_bdays)
-    fecha_conector = fechas_futuras[0]   # fin limpio de todas las líneas horizontales
-    fecha_pill = fechas_futuras[2]       # borde izquierdo alineado de todas las píldoras
-    fecha_fin_x = fechas_futuras[-1]     # límite derecho del gráfico
+    fecha_conector = fechas_futuras[0]
+    fecha_pill = fechas_futuras[2] if len(fechas_futuras) > 2 else fechas_futuras[0]
+    fecha_fin_x = fechas_futuras[-1]
     fecha_ini_x = primera_fecha - pd.Timedelta(days=1)
 
     fig = make_subplots(
@@ -1428,9 +1577,15 @@ def construir_grafico_1d(
         row_heights=[0.60, 0.20, 0.20],
     )
 
-    # Recolectar valores Y visibles para calcular rango y evitar colisiones de píldoras
+    # Recolectar únicamente los valores Y de las capas ACTIVAS para auto-escalar bien
+    cols_y_activas: List[str] = ["High", "Low"]
+    if mostrar_emas:
+        cols_y_activas.extend(["EMA_8", "EMA_21", "EMA_50"])
+    if mostrar_canal:
+        cols_y_activas.extend(["REG_ZONA_VERDE", "REG_ZONA_ROJA"])
+
     y_vals: List[float] = []
-    for col_y in ["High", "Low", "EMA_8", "EMA_21", "EMA_50", "REG_ZONA_VERDE", "REG_ZONA_ROJA"]:
+    for col_y in cols_y_activas:
         if col_y in df_ind.columns:
             serie_ok = pd.to_numeric(df_ind[col_y], errors="coerce").dropna()
             if not serie_ok.empty:
@@ -1460,7 +1615,25 @@ def construir_grafico_1d(
     else:
         y_min_plot, y_max_plot = 0.0, 100.0
 
-    # ---- PISO 1: ZONAS SOMBREADAS (DELIMITADAS HASTA fecha_conector) ----
+    # ---- PISO 1: VELAS DIARIAS ----
+    fig.add_trace(
+        go.Candlestick(
+            x=df_ind.index,
+            open=df_ind["Open"],
+            high=df_ind["High"],
+            low=df_ind["Low"],
+            close=df_ind["Close"],
+            name="Precio 1D",
+            increasing_line_color="#26A69A",
+            increasing_fillcolor="#26A69A",
+            decreasing_line_color="#EF5350",
+            decreasing_fillcolor="#EF5350",
+        ),
+        row=1,
+        col=1,
+    )
+
+    # ---- ZONAS SOMBREADAS SL / TP1 (DESPUÉS DE LA TRAZA, layer="below") ----
     if sombrear_zonas and entry_ref and stop_sug and tp1_2r and tp1_2r > entry_ref > stop_sug:
         fig.add_shape(
             type="rect",
@@ -1487,87 +1660,75 @@ def construir_grafico_1d(
             col=1,
         )
 
-    # ---- VELAS, EMAs Y CANAL ESTADÍSTICO ±1.5σ ----
-    fig.add_trace(
-        go.Candlestick(
-            x=df_ind.index,
-            open=df_ind["Open"],
-            high=df_ind["High"],
-            low=df_ind["Low"],
-            close=df_ind["Close"],
-            name="Precio 1D",
-            increasing_line_color="#26A69A",
-            increasing_fillcolor="#26A69A",
-            decreasing_line_color="#EF5350",
-            decreasing_fillcolor="#EF5350",
-        ),
-        row=1,
-        col=1,
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=df_ind.index,
-            y=df_ind["EMA_8"],
-            mode="lines",
-            name="EMA 8",
-            line=dict(color="#38BDF8", width=1.35),
-            hovertemplate="EMA 8: $%{y:,.2f}<extra></extra>",
-        ),
-        row=1,
-        col=1,
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=df_ind.index,
-            y=df_ind["EMA_21"],
-            mode="lines",
-            name="EMA 21",
-            line=dict(color="#FBBF24", width=1.55),
-            hovertemplate="EMA 21: $%{y:,.2f}<extra></extra>",
-        ),
-        row=1,
-        col=1,
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=df_ind.index,
-            y=df_ind["EMA_50"],
-            mode="lines",
-            name="EMA 50",
-            line=dict(color="#A78BFA", width=1.75),
-            hovertemplate="EMA 50: $%{y:,.2f}<extra></extra>",
-        ),
-        row=1,
-        col=1,
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=df_ind.index,
-            y=df_ind["REG_ZONA_VERDE"],
-            mode="lines",
-            name="Banda Sup. (+1.5σ)",
-            line=dict(color="#34D399", width=1.0, dash="dot"),
-            hovertemplate="Banda +1.5σ: $%{y:,.2f}<extra></extra>",
-        ),
-        row=1,
-        col=1,
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=df_ind.index,
-            y=df_ind["REG_ZONA_ROJA"],
-            mode="lines",
-            name="Banda Inf. (-1.5σ)",
-            line=dict(color="#F87171", width=1.0, dash="dot"),
-            hovertemplate="Banda -1.5σ: $%{y:,.2f}<extra></extra>",
-        ),
-        row=1,
-        col=1,
-    )
+    # ---- CAPA EMAs 8 / 21 / 50 (OPCIONAL ON/OFF) ----
+    if mostrar_emas:
+        fig.add_trace(
+            go.Scatter(
+                x=df_ind.index,
+                y=df_ind["EMA_8"],
+                mode="lines",
+                name="EMA 8",
+                line=dict(color="#38BDF8", width=1.35),
+                hovertemplate="EMA 8: $%{y:,.2f}<extra></extra>",
+            ),
+            row=1,
+            col=1,
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=df_ind.index,
+                y=df_ind["EMA_21"],
+                mode="lines",
+                name="EMA 21",
+                line=dict(color="#FBBF24", width=1.55),
+                hovertemplate="EMA 21: $%{y:,.2f}<extra></extra>",
+            ),
+            row=1,
+            col=1,
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=df_ind.index,
+                y=df_ind["EMA_50"],
+                mode="lines",
+                name="EMA 50",
+                line=dict(color="#A78BFA", width=1.75),
+                hovertemplate="EMA 50: $%{y:,.2f}<extra></extra>",
+            ),
+            row=1,
+            col=1,
+        )
+
+    # ---- CAPA CANAL ESTADÍSTICO ±1.5σ (OPCIONAL ON/OFF) ----
+    if mostrar_canal:
+        fig.add_trace(
+            go.Scatter(
+                x=df_ind.index,
+                y=df_ind["REG_ZONA_VERDE"],
+                mode="lines",
+                name="Banda Sup. (+1.5σ)",
+                line=dict(color="#34D399", width=1.0, dash="dot"),
+                hovertemplate="Banda +1.5σ: $%{y:,.2f}<extra></extra>",
+            ),
+            row=1,
+            col=1,
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=df_ind.index,
+                y=df_ind["REG_ZONA_ROJA"],
+                mode="lines",
+                name="Banda Inf. (-1.5σ)",
+                line=dict(color="#F87171", width=1.0, dash="dot"),
+                hovertemplate="Banda -1.5σ: $%{y:,.2f}<extra></extra>",
+            ),
+            row=1,
+            col=1,
+        )
 
     pildoras_derecha: List[Dict[str, Any]] = []
 
-    # ---- CAPA OPCIONAL (ON/OFF): NIVELES HORIZONTALES S/R (SIN TEXTO SOBRE VELAS) ----
+    # ---- CAPA NIVELES HORIZONTALES S/R (OPCIONAL ON/OFF) ----
     if mostrar_sr and not df_ind.empty:
         for es_res, clave_sr, nom_leyenda, grp_leyenda, color_ln, bg_pill, pref_lbl in [
             (True, "resistencias", "Techos Pendientes (R)", "sr_res", "#34D399", "#0F2E22", "R"),
@@ -1644,7 +1805,7 @@ def construir_grafico_1d(
                     }
                 )
 
-    # ---- LÍNEAS OPERATIVAS DEL PLAN (TERMINAN EN fecha_conector + PÍLDORAS SÓLIDAS) ----
+    # ---- LÍNEAS OPERATIVAS DEL PLAN ----
     niveles_operativos: List[Tuple[Optional[float], str, str, str, str, str, float, str]] = [
         (entry_ref, "ENT", "#60A5FA", "#1D4ED8", "#FFFFFF", "dot", 1.35, "Entrada"),
         (
@@ -1686,7 +1847,7 @@ def construir_grafico_1d(
         )
 
     # ---- PÍLDORAS EN EL MARGEN FUTURO + CONECTORES INDEPENDIENTES ----
-    altura_total = 700 if n_velas >= 85 else 640
+    altura_total = 700 if len(df_ind) >= 85 else 640
     altura_piso1_px = 0.60 * max(320.0, float(altura_total - 135))
     pildoras_pos = _calcular_posiciones_pildoras(
         pildoras_derecha,
@@ -1763,19 +1924,7 @@ def construir_grafico_1d(
         col=1,
     )
 
-    # ---- PISO 3: RSI (14) CON BANDAS 35 / 50 / 70 ----
-    fig.add_hrect(
-        y0=35,
-        y1=70,
-        fillcolor="rgba(148, 163, 184, 0.06)",
-        line_width=0,
-        layer="below",
-        row=3,
-        col=1,
-    )
-    fig.add_hline(y=70, line_dash="dash", line_color="rgba(248, 113, 113, 0.78)", line_width=1.0, row=3, col=1)
-    fig.add_hline(y=50, line_dash="dot", line_color="rgba(148, 163, 184, 0.35)", line_width=0.9, row=3, col=1)
-    fig.add_hline(y=35, line_dash="dash", line_color="rgba(52, 211, 153, 0.78)", line_width=1.0, row=3, col=1)
+    # ---- PISO 3: RSI (14) + BANDAS 35 / 50 / 70 (LÍNEAS DESPUÉS DE LA TRAZA) ----
     fig.add_trace(
         go.Scatter(
             x=df_ind.index,
@@ -1788,8 +1937,20 @@ def construir_grafico_1d(
         row=3,
         col=1,
     )
+    fig.add_hrect(
+        y0=35,
+        y1=70,
+        fillcolor="rgba(148, 163, 184, 0.06)",
+        line_width=0,
+        layer="below",
+        row=3,
+        col=1,
+    )
+    fig.add_hline(y=70, line_dash="dash", line_color="rgba(248, 113, 113, 0.78)", line_width=1.0, row=3, col=1)
+    fig.add_hline(y=50, line_dash="dot", line_color="rgba(148, 163, 184, 0.35)", line_width=0.9, row=3, col=1)
+    fig.add_hline(y=35, line_dash="dash", line_color="rgba(52, 211, 153, 0.78)", line_width=1.0, row=3, col=1)
 
-    # Etiquetas internas discretas en paneles inferiores (sustituyen títulos rotados en eje Y)
+    # Etiquetas internas discretas en paneles inferiores
     fig.add_annotation(
         x=0.008,
         y=0.94,
@@ -1860,7 +2021,6 @@ def construir_grafico_1d(
         col=1,
     )
     return fig
-
 
 def construir_grafico_timemachine(
     ticker: str,
@@ -2751,29 +2911,19 @@ elif estacion_activa == "analisis":
             """
         )
 
-        # Gráfico 1D visible por defecto en esta estación (con interruptor S/R ON/OFF persistente)
+        # Gráfico 1D visible por defecto en esta estación (ventana + capas persistentes)
         with st.expander(
             f"📊 Gráfico Diario 1D — {tk_boleta} ({nombre_emp_b}) · Niveles Entrada / SL / TP1 / TP2",
             expanded=True,
         ):
-            c_tog_sr, c_res_sr = st.columns([1.35, 2.65])
-            with c_tog_sr:
-                mostrar_sr_b = st.toggle(
-                    "Niveles Horizontales (S/R)",
-                    value=bool(st.session_state.get("sr_horizontales_activo", False)),
-                    key="tog_sr_analisis",
-                    on_change=_sync_toggle_sr,
-                    args=("tog_sr_analisis",),
-                    help="Proyecta hasta 3 techos verdes (máximos no superados) y 3 pisos rojos (mínimos no perforados) con confirmación de 5 velas por lado.",
-                )
+            cfg_g_b = render_controles_grafico_1d(prefijo="analisis", ventana_default="6M", compacto=False)
             px_ref_sr_b = px_actual_b if mercado_abierto else cierre_1d_b
             niveles_sr_b = (
                 calcular_niveles_horizontales_pendientes(df_b, precio_ref=px_ref_sr_b)
-                if mostrar_sr_b
+                if cfg_g_b["mostrar_sr"]
                 else {"resistencias": [], "soportes": []}
             )
-            with c_res_sr:
-                md_html(_formatear_resumen_sr_html(niveles_sr_b, mostrar_sr_b))
+            md_html(_formatear_resumen_sr_html(niveles_sr_b, cfg_g_b["mostrar_sr"]))
 
             fig_prep = construir_grafico_1d(
                 ticker=tk_boleta,
@@ -2782,12 +2932,14 @@ elif estacion_activa == "analisis":
                 tp1_2r=tp_in,
                 tp2_3r=tp2_calc if es_tp1 else None,
                 entry_ref=entry_in,
-                n_velas=95,
-                sombrear_zonas=True,
+                n_velas=cfg_g_b["n_velas"],
+                sombrear_zonas=cfg_g_b["sombrear_zonas"],
                 precio_vivo=px_actual_b if mercado_abierto else None,
-                titulo_custom=f"{tk_boleta} ({nombre_emp_b}) · Estructura Diaria 1D y Zonas Operativas",
-                mostrar_sr=mostrar_sr_b,
+                titulo_custom=f"{tk_boleta} ({nombre_emp_b}) · Diario 1D ({cfg_g_b['ventana']}) · Zonas Operativas",
+                mostrar_sr=cfg_g_b["mostrar_sr"],
                 niveles_sr=niveles_sr_b,
+                mostrar_emas=cfg_g_b["mostrar_emas"],
+                mostrar_canal=cfg_g_b["mostrar_canal"],
             )
             st.plotly_chart(fig_prep, use_container_width=True)
 
@@ -3143,23 +3295,13 @@ elif estacion_activa == "seguimiento":
         c_gmon, c_tmon = st.columns([2.3, 1.0])
         with c_gmon:
             if df_mon is not None and not df_mon.empty:
-                c_tog_mon, c_res_mon = st.columns([1.45, 2.55])
-                with c_tog_mon:
-                    mostrar_sr_mon = st.toggle(
-                        "Niveles Horizontales (S/R)",
-                        value=bool(st.session_state.get("sr_horizontales_activo", False)),
-                        key="tog_sr_seguimiento",
-                        on_change=_sync_toggle_sr,
-                        args=("tog_sr_seguimiento",),
-                        help="Proyecta hasta 3 techos verdes (máximos no superados) y 3 pisos rojos (mínimos no perforados) con confirmación de 5 velas por lado.",
-                    )
+                cfg_g_mon = render_controles_grafico_1d(prefijo="seguimiento", ventana_default="3M", compacto=True)
                 niveles_sr_mon = (
                     calcular_niveles_horizontales_pendientes(df_mon, precio_ref=act_mon)
-                    if mostrar_sr_mon
+                    if cfg_g_mon["mostrar_sr"]
                     else {"resistencias": [], "soportes": []}
                 )
-                with c_res_mon:
-                    md_html(_formatear_resumen_sr_html(niveles_sr_mon, mostrar_sr_mon))
+                md_html(_formatear_resumen_sr_html(niveles_sr_mon, cfg_g_mon["mostrar_sr"]))
 
                 fig_mon = construir_grafico_1d(
                     ticker=tk_mon,
@@ -3168,12 +3310,14 @@ elif estacion_activa == "seguimiento":
                     tp1_2r=tp_mon,
                     tp2_3r=tp2_ref_mon,
                     entry_ref=ent_mon,
-                    n_velas=65,
-                    sombrear_zonas=True,
+                    n_velas=cfg_g_mon["n_velas"],
+                    sombrear_zonas=cfg_g_mon["sombrear_zonas"],
                     precio_vivo=act_mon,
-                    titulo_custom=f"{tk_mon} ({nom_mon}) · Seguimiento en Vivo Alpaca ({'En Mercado' if op_sel['modo'] == 'POSICION' else 'Orden en Cola'})",
-                    mostrar_sr=mostrar_sr_mon,
+                    titulo_custom=f"{tk_mon} ({nom_mon}) · Seguimiento en Vivo ({cfg_g_mon['ventana']} · {'En Mercado' if op_sel['modo'] == 'POSICION' else 'Orden en Cola'})",
+                    mostrar_sr=cfg_g_mon["mostrar_sr"],
                     niveles_sr=niveles_sr_mon,
+                    mostrar_emas=cfg_g_mon["mostrar_emas"],
+                    mostrar_canal=cfg_g_mon["mostrar_canal"],
                 )
                 st.plotly_chart(fig_mon, use_container_width=True)
             else:
