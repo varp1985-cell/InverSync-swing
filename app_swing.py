@@ -1797,6 +1797,432 @@ def _calcular_posiciones_pildoras(
         it["desplazada"] = abs(float(y_adj) - float(it["y_real"])) > (span * 0.004)
     return ordenados
 
+# ==============================================================================
+# SEMÁFORO DE ROTACIÓN SECTORIAL CON ETFs (ENFOQUE TOP-DOWN)
+# ==============================================================================
+MAPA_SECTOR_ETF: Dict[str, str] = {
+    "Semiconductores y Hardware": "XLK",
+    "Software y Nube": "XLK",
+    "Comunicación Digital": "XLC",
+    "Consumo Discrecional": "XLY",
+    "Consumo Básico": "XLP",
+    "Financiero": "XLF",
+    "Salud": "XLV",
+    "Energía": "XLE",
+    "Industriales": "XLI",
+    "Materiales e Infraestructura": "XLB",
+}
+
+CATALOGO_ETFS_SECTORIALES: Dict[str, str] = {
+    "XLP": "Consumo Básico",
+    "XLV": "Salud",
+    "XLI": "Industriales",
+    "XLK": "Tecnología",
+    "XLF": "Financiero",
+    "XLE": "Energía",
+    "XLY": "Consumo Discrec.",
+    "XLC": "Comunicación",
+    "XLB": "Materiales*",
+}
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def cargar_datos_etfs_sectoriales(tickers_etfs: Tuple[str, ...]) -> Tuple[Dict[str, pd.DataFrame], List[str]]:
+    """
+    Descarga y cachea (30 min) las velas 1D de los 9 ETFs sectoriales + SPY
+    usando el motor híbrido (Alpaca + Yahoo) del Swingfolio.
+    """
+    lista = sorted({str(t).strip().upper() for t in tickers_etfs if t and str(t).strip()} | {"SPY"})
+    return descargar_velas_1d(lista, periodo="1y")
+
+
+def evaluar_rotacion_sectorial(
+    datos_etfs: Dict[str, pd.DataFrame],
+    df_radar: Optional[pd.DataFrame] = None,
+) -> Tuple[pd.DataFrame, Dict[str, Any]]:
+    """
+    Evalúa cada ETF sectorial por tendencia (EMA 21/50), fuerza relativa vs SPY (20 ses.),
+    RSI (14) y Z-Score (100 ses.). Devuelve (df_sectores_ordenado, resumen_spy).
+    """
+    def _ret_n(closes: pd.Series, n: int) -> float:
+        if len(closes) <= n:
+            return 0.0
+        base = float(closes.iloc[-(n + 1)])
+        ult = float(closes.iloc[-1])
+        return ((ult - base) / base) * 100.0 if base > 0 else 0.0
+
+    # 1. Benchmark SPY (Clima del Mercado General)
+    spy_info: Dict[str, Any] = {
+        "disponible": False,
+        "cierre": 0.0,
+        "var_1d": 0.0,
+        "ret_5d": 0.0,
+        "ret_20d": 0.0,
+        "tendencia": "MIXTA",
+        "estado": "RÉGIMEN MIXTO",
+        "variante": "warn",
+        "fecha": "",
+    }
+    df_spy_raw = datos_etfs.get("SPY")
+    if df_spy_raw is not None and len(df_spy_raw) >= 55:
+        df_spy = calcular_indicadores_1d(df_spy_raw)
+        c_spy = df_spy["Close"]
+        ult_spy = float(c_spy.iloc[-1])
+        e21_s = float(df_spy["EMA_21"].iloc[-1])
+        e50_s = float(df_spy["EMA_50"].iloc[-1])
+        if ult_spy > e21_s and ult_spy > e50_s:
+            t_spy, est_spy, var_spy = "ALCISTA", "VIENTO A FAVOR", "pass"
+        elif ult_spy < e21_s and ult_spy < e50_s:
+            t_spy, est_spy, var_spy = "BAJISTA", "PRESIÓN BAJISTA", "block"
+        else:
+            t_spy, est_spy, var_spy = "MIXTA", "RÉGIMEN MIXTO", "warn"
+
+        spy_info = {
+            "disponible": True,
+            "cierre": round(ult_spy, 2),
+            "var_1d": round(_ret_n(c_spy, 1), 2),
+            "ret_5d": round(_ret_n(c_spy, 5), 2),
+            "ret_20d": round(_ret_n(c_spy, 20), 2),
+            "tendencia": t_spy,
+            "estado": est_spy,
+            "variante": var_spy,
+            "fecha": df_spy.index[-1].strftime("%Y-%m-%d"),
+        }
+
+    spy_ret_20d = float(spy_info["ret_20d"])
+
+    # 2. Cruzar conteo de señales activas y en vigilancia desde df_radar
+    conteo_senales: Dict[str, int] = {k: 0 for k in CATALOGO_ETFS_SECTORIALES}
+    conteo_vig: Dict[str, int] = {k: 0 for k in CATALOGO_ETFS_SECTORIALES}
+    if df_radar is not None and not df_radar.empty and "Sector" in df_radar.columns and "Prioridad" in df_radar.columns:
+        for _, r in df_radar.iterrows():
+            etf_r = MAPA_SECTOR_ETF.get(str(r.get("Sector", "")), "")
+            if etf_r not in conteo_senales:
+                continue
+            pri_r = int(r.get("Prioridad", 99))
+            if pri_r <= 3:
+                conteo_senales[etf_r] += 1
+            elif pri_r == 4:
+                conteo_vig[etf_r] += 1
+
+    # 3. Clasificar cada ETF sectorial
+    filas: List[Dict[str, Any]] = []
+    for etf, nombre_sec in CATALOGO_ETFS_SECTORIALES.items():
+        df_raw = datos_etfs.get(etf)
+        if df_raw is None or len(df_raw) < 55:
+            continue
+
+        df_i = calcular_indicadores_1d(df_raw)
+        closes = df_i["Close"]
+        cierre = float(closes.iloc[-1])
+        var_1d = _ret_n(closes, 1)
+        ret_5d = _ret_n(closes, 5)
+        ret_20d = _ret_n(closes, 20)
+        rs_20d = ret_20d - spy_ret_20d if spy_info["disponible"] else ret_20d
+
+        ema21 = float(df_i["EMA_21"].iloc[-1])
+        ema50 = float(df_i["EMA_50"].iloc[-1])
+        rsi_val = float(df_i["RSI_14"].iloc[-1]) if pd.notna(df_i["RSI_14"].iloc[-1]) else 50.0
+        z_val = float(df_i["Z_SCORE"].iloc[-1]) if pd.notna(df_i["Z_SCORE"].iloc[-1]) else 0.0
+
+        if cierre > ema21 and cierre > ema50:
+            tendencia = "ALCISTA"
+        elif cierre < ema21 and cierre < ema50:
+            tendencia = "BAJISTA"
+        else:
+            tendencia = "MIXTA"
+
+        if tendencia == "ALCISTA" and rs_20d >= 0.0:
+            semaforo, variante, prioridad = "VIENTO A FAVOR", "pass", 1
+        elif (z_val <= -1.2) or (tendencia != "ALCISTA" and rsi_val <= 38.0):
+            semaforo, variante, prioridad = "ZONA DE GIRO", "info", 2
+        elif tendencia == "BAJISTA" and rs_20d < 0.0:
+            semaforo, variante, prioridad = "PRESIÓN BAJISTA", "block", 4
+        else:
+            semaforo, variante, prioridad = "NEUTRO / MIXTO", "warn", 3
+
+        filas.append(
+            {
+                "ETF": etf,
+                "Sector": nombre_sec,
+                "Semáforo": semaforo,
+                "Variante": variante,
+                "Prioridad_Sec": prioridad,
+                "Extendido": bool(z_val >= 1.5),
+                "Tendencia": tendencia,
+                "Cierre ($)": round(cierre, 2),
+                "Var 1D (%)": round(var_1d, 2),
+                "Ret 5d (%)": round(ret_5d, 2),
+                "Ret 20d (%)": round(ret_20d, 2),
+                "RS 20d (pp)": round(rs_20d, 2),
+                "RSI 14": round(rsi_val, 1),
+                "Z-Score": round(z_val, 2),
+                "Señales": int(conteo_senales.get(etf, 0)),
+                "Vigilancia": int(conteo_vig.get(etf, 0)),
+                "Fecha": df_i.index[-1].strftime("%Y-%m-%d"),
+            }
+        )
+
+    if not filas:
+        return pd.DataFrame(), spy_info
+
+    df_sec = pd.DataFrame(filas)
+    df_sec["_sort_sec"] = np.where(df_sec["Prioridad_Sec"] == 2, df_sec["Z-Score"], -df_sec["RS 20d (pp)"])
+    df_sec = df_sec.sort_values(by=["Prioridad_Sec", "_sort_sec", "ETF"], ascending=[True, True, True])
+    return df_sec.drop(columns=["_sort_sec"]).reset_index(drop=True), spy_info
+
+
+def construir_mapa_rotacion_plotly(df_sec: pd.DataFrame) -> go.Figure:
+    """
+    Mapa de 4 cuadrantes estilo RRG adaptado a InverSync:
+    - Eje X: Z-Score 100d (descuento a la izquierda ↔ extendido a la derecha)
+    - Eje Y: Fuerza Relativa vs SPY en 20 sesiones (puntos porcentuales)
+    """
+    fig = go.Figure()
+    color_map = {"pass": "#34D399", "info": "#38BDF8", "warn": "#FBBF24", "block": "#F87171"}
+
+    z_abs_max = max(2.2, float(df_sec["Z-Score"].abs().max()) + 0.55)
+    rs_abs_max = max(4.0, float(df_sec["RS 20d (pp)"].abs().max()) + 1.5)
+
+    for _, row in df_sec.iterrows():
+        c_pt = color_map.get(str(row["Variante"]), "#94A3B8")
+        n_act = int(row["Señales"]) + int(row["Vigilancia"])
+        sz = 18 if n_act >= 2 else 15 if n_act == 1 else 12
+        fig.add_trace(
+            go.Scatter(
+                x=[float(row["Z-Score"])],
+                y=[float(row["RS 20d (pp)"])],
+                mode="markers+text",
+                showlegend=False,
+                text=[f"<b>{row['ETF']}</b>"],
+                textposition="top center",
+                textfont=dict(size=11, color="#E6EDF3", family="JetBrains Mono, monospace"),
+                marker=dict(size=sz, color=c_pt, line=dict(color="#0E1117", width=1.5)),
+                hovertemplate=(
+                    f"<b>{row['ETF']} · {html.escape(str(row['Sector']))}</b><br>"
+                    f"Semáforo: {row['Semáforo']}<br>"
+                    f"RS 20d vs SPY: {float(row['RS 20d (pp)']):+.2f} pp<br>"
+                    f"Ret 5d: {float(row['Ret 5d (%)']):+.2f}% · Ret 20d: {float(row['Ret 20d (%)']):+.2f}%<br>"
+                    f"RSI 14: {float(row['RSI 14']):.1f} · Z-Score: {float(row['Z-Score']):+.2f}σ<br>"
+                    f"Señales: {int(row['Señales'])} · Vigilancia: {int(row['Vigilancia'])}<extra></extra>"
+                ),
+            )
+        )
+
+    fig.add_shape(type="rect", x0=0, x1=z_abs_max, y0=0, y1=rs_abs_max, fillcolor="rgba(16,185,129,0.06)", line_width=0, layer="below")
+    fig.add_shape(type="rect", x0=-z_abs_max, x1=-1.2, y0=-rs_abs_max, y1=rs_abs_max, fillcolor="rgba(56,189,248,0.05)", line_width=0, layer="below")
+    fig.add_hline(y=0, line_dash="dash", line_color="rgba(148,163,184,0.35)", line_width=1.0)
+    fig.add_vline(x=0, line_dash="dash", line_color="rgba(148,163,184,0.35)", line_width=1.0)
+    fig.add_vline(x=-1.2, line_dash="dot", line_color="rgba(56,189,248,0.45)", line_width=1.0)
+    fig.add_vline(x=1.5, line_dash="dot", line_color="rgba(251,191,36,0.45)", line_width=1.0)
+
+    for qx, qy, qtxt, qcol, xa in [
+        (0.98, 0.96, "LÍDERES (RS > 0 · Alto impulso)", "#34D399", "right"),
+        (0.02, 0.96, "DESCUENTO + RS > 0", "#38BDF8", "left"),
+        (0.02, 0.04, "ZONA DE GIRO (Z ≤ -1.2σ)", "#38BDF8", "left"),
+        (0.98, 0.04, "DEBILITÁNDOSE (RS < 0)", "#F87171", "right"),
+    ]:
+        fig.add_annotation(
+            x=qx, y=qy, xref="paper", yref="paper", text=qtxt,
+            showarrow=False, xanchor=xa, yanchor="middle",
+            font=dict(size=10, color=qcol),
+        )
+
+    aplicar_layout_plotly_oscuro(fig, altura=360, titulo="Mapa de Rotación Sectorial (Fuerza Relativa 20d vs Z-Score 100d)")
+    fig.update_layout(margin=dict(l=52, r=24, t=46, b=46))
+    fig.update_xaxes(title_text="Z-Score 100 sesiones (← Descuento · Extendido →)", range=[-z_abs_max, z_abs_max], zeroline=False)
+    fig.update_yaxes(title_text="Fuerza Relativa vs SPY (20d, pp)", range=[-rs_abs_max, rs_abs_max], zeroline=False)
+    return fig
+
+
+def _render_tarjetas_semaforo_html(df_sec: pd.DataFrame, spy_info: Dict[str, Any]) -> str:
+    """Construye la cinta de SPY + grid compacto 3×3 en una sola línea HTML segura para Streamlit."""
+    borde_map = {"pass": "#34D399", "info": "#38BDF8", "warn": "#FBBF24", "block": "#F87171"}
+
+    n_fav = int((df_sec["Prioridad_Sec"] == 1).sum())
+    n_giro = int((df_sec["Prioridad_Sec"] == 2).sum())
+    n_mix = int((df_sec["Prioridad_Sec"] == 3).sum())
+    n_baj = int((df_sec["Prioridad_Sec"] == 4).sum())
+
+    spy_pill = badge_html(html.escape(str(spy_info.get("estado", "RÉGIMEN MIXTO"))), str(spy_info.get("variante", "warn")))
+    spy_var_c = "#34D399" if float(spy_info.get("var_1d", 0.0)) >= 0 else "#F87171"
+    spy_20_c = "#34D399" if float(spy_info.get("ret_20d", 0.0)) >= 0 else "#F87171"
+    spy_line = (
+        '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;background:#131823;border:1px solid #2A2E39;border-radius:10px;padding:10px 14px;margin-bottom:10px;">'
+        '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">'
+        '<span style="font-family:\'JetBrains Mono\',monospace;font-weight:700;font-size:13px;color:#E6EDF3;">SPY (S&amp;P 500)</span>'
+        f'{spy_pill}'
+        f'<span class="mono" style="font-size:12px;color:#CBD5E1;">${float(spy_info.get("cierre", 0.0)):,.2f} <span style="color:{spy_var_c};">({float(spy_info.get("var_1d", 0.0)):+.2f}% 1D)</span> · 20d <span style="color:{spy_20_c};">{float(spy_info.get("ret_20d", 0.0)):+.2f}%</span></span>'
+        '</div>'
+        '<div class="mono" style="font-size:11.5px;color:#9CA3AF;display:flex;flex-wrap:wrap;gap:12px;">'
+        f'<span><b style="color:#34D399;">{n_fav}</b> Favor</span>'
+        f'<span><b style="color:#38BDF8;">{n_giro}</b> Giro</span>'
+        f'<span><b style="color:#FBBF24;">{n_mix}</b> Mixto</span>'
+        f'<span><b style="color:#F87171;">{n_baj}</b> Bajista</span>'
+        '</div>'
+        '</div>'
+    )
+
+    cards: List[str] = []
+    for _, row in df_sec.iterrows():
+        etf = html.escape(str(row["ETF"]))
+        sec_n = html.escape(str(row["Sector"]))
+        var_i = str(row["Variante"])
+        borde_c = borde_map.get(var_i, "#2A2E39")
+        pill = badge_html(html.escape(str(row["Semáforo"])), var_i)
+        ext_badge = f'{badge_html("Z ≥ +1.5σ", "warn")}' if bool(row.get("Extendido", False)) else ""
+        v1d = float(row["Var 1D (%)"])
+        rs20 = float(row["RS 20d (pp)"])
+        r5 = float(row["Ret 5d (%)"])
+        r20 = float(row["Ret 20d (%)"])
+        c_v1d = "#34D399" if v1d >= 0 else "#F87171"
+        c_rs = "#34D399" if rs20 >= 0 else "#F87171"
+        n_s = int(row["Señales"])
+        n_v = int(row["Vigilancia"])
+        if n_s > 0 or n_v > 0:
+            pie_rad = f'<span style="color:#34D399;font-weight:600;">{n_s} señal{"es" if n_s != 1 else ""}</span> · <span style="color:#CBD5E1;">{n_v} vig.</span>'
+        else:
+            pie_rad = '<span style="color:#6E7681;">Sin señales hoy</span>'
+
+        cards.append(
+            f'<div style="background:#161B26;border:1px solid #2A2E39;border-left:3px solid {borde_c};border-radius:10px;padding:11px 13px;">'
+            '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:6px;margin-bottom:6px;">'
+            f'<div><span style="font-family:\'JetBrains Mono\',monospace;font-size:15px;font-weight:700;color:#E6EDF3;">{etf}</span> <span style="font-size:11.5px;color:#8B949E;">{sec_n}</span></div>'
+            f'<span class="mono" style="font-size:12px;color:{c_v1d};font-weight:600;">{v1d:+.2f}%</span>'
+            '</div>'
+            f'<div style="margin-bottom:8px;display:flex;flex-wrap:wrap;gap:5px;align-items:center;">{pill}{ext_badge}</div>'
+            '<div style="display:flex;justify-content:space-between;font-size:11px;color:#9CA3AF;border-top:1px solid rgba(42,46,57,0.65);padding-top:6px;">'
+            f'<span>RS 20d: <b class="mono" style="color:{c_rs};">{rs20:+.2f}pp</b></span>'
+            f'<span class="mono">5d {r5:+.1f}% · 20d {r20:+.1f}%</span>'
+            '</div>'
+            '<div style="display:flex;justify-content:space-between;font-size:11px;color:#8B949E;margin-top:4px;">'
+            f'<span class="mono">RSI {float(row["RSI 14"]):.0f} · Z {float(row["Z-Score"]):+.2f}σ</span>'
+            f'<span>{pie_rad}</span>'
+            '</div>'
+            '</div>'
+        )
+
+    grid_html = (
+        '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px;margin-bottom:6px;">'
+        + "".join(cards)
+        + "</div>"
+    )
+    return spy_line + grid_html
+
+
+def render_semaforo_rotacion_sectorial(df_radar: Optional[pd.DataFrame] = None) -> Dict[str, Any]:
+    """
+    Dibuja el Semáforo de Rotación Sectorial en 01 · Radar y Buscador (sin expanders anidados).
+    Devuelve {'etf_map': {etf: dict}, 'priorizar': bool, 'etf_filtro': str}.
+    """
+    vacio = {"etf_map": {}, "priorizar": False, "etf_filtro": "Todos los sectores"}
+    with st.spinner("Actualizando semáforo sectorial de ETFs..."):
+        datos_etfs, fallidos_etf = cargar_datos_etfs_sectoriales(tuple(sorted(CATALOGO_ETFS_SECTORIALES.keys())))
+
+    df_sec, spy_info = evaluar_rotacion_sectorial(datos_etfs, df_radar=df_radar)
+    if df_sec.empty:
+        st.caption("Semáforo sectorial temporalmente no disponible (sin velas suficientes de ETFs).")
+        return vacio
+
+    etf_map = {str(r["ETF"]): dict(r) for _, r in df_sec.iterrows()}
+
+    with st.expander("Semáforo de Rotación Sectorial (ETFs SPDR vs. SPY) — Enfoque Top-Down", expanded=True):
+        st.markdown(_render_tarjetas_semaforo_html(df_sec, spy_info), unsafe_allow_html=True)
+        if fallidos_etf:
+            st.caption(f"ETFs sin datos completos en esta consulta: {', '.join(fallidos_etf)}")
+        st.caption(
+            "Semiconductores y Software comparten `XLK`; `XLB` actúa como proxy principal de Materiales e Infraestructura "
+            "(`NEE` pertenece a Utilities/XLU y `AMT` a Real Estate/XLRE). Prioriza señales en sectores **VIENTO A FAVOR** (tendencia alcista + RS ≥ 0) "
+            "o en **ZONA DE GIRO** (descuento `Z ≤ -1.2σ`)."
+        )
+
+        c_rot1, c_rot2, c_rot3 = st.columns([1.25, 1.05, 1.45])
+        with c_rot1:
+            priorizar_sec = st.toggle(
+                "Priorizar por viento sectorial",
+                value=bool(st.session_state.get("radar_priorizar_sector", False)),
+                key="tog_radar_priorizar_sec",
+                help="Reordena el Panel General colocando primero los activos cuyos ETFs están en VIENTO A FAVOR o ZONA DE GIRO dentro de cada nivel de señal.",
+            )
+            st.session_state["radar_priorizar_sector"] = bool(priorizar_sec)
+        with c_rot2:
+            ver_mapa = st.toggle(
+                "Ver mapa RS vs. Z-Score",
+                value=bool(st.session_state.get("radar_ver_mapa_rrg", False)),
+                key="tog_radar_ver_mapa_rrg",
+                help="Muestra el gráfico de 4 cuadrantes (Fuerza Relativa vs. SPY frente al Z-Score de 100 sesiones).",
+            )
+            st.session_state["radar_ver_mapa_rrg"] = bool(ver_mapa)
+        with c_rot3:
+            opciones_etf = ["Todos los sectores"] + [
+                f"{etf} · {nom}" for etf, nom in CATALOGO_ETFS_SECTORIALES.items()
+            ]
+            etf_filtro = st.selectbox(
+                "Filtrar Radar por ETF / Sector",
+                options=opciones_etf,
+                label_visibility="collapsed",
+                key="sel_filtro_etf_radar",
+            )
+
+        if ver_mapa:
+            st.plotly_chart(construir_mapa_rotacion_plotly(df_sec), use_container_width=True)
+
+    return {
+        "etf_map": etf_map,
+        "priorizar": bool(priorizar_sec),
+        "etf_filtro": str(etf_filtro).split(" · ")[0] if etf_filtro != "Todos los sectores" else "Todos los sectores",
+    }
+
+
+def enriquecer_radar_con_sectores(
+    df_base: pd.DataFrame,
+    info_sectores: Dict[str, Any],
+) -> pd.DataFrame:
+    """Agrega columnas 'ETF' y 'Clima Sector', filtra por ETF y opcionalmente prioriza por rotación."""
+    if df_base is None or df_base.empty:
+        return df_base
+    out = df_base.copy()
+    etf_map = info_sectores.get("etf_map") or {}
+
+    etfs_col: List[str] = []
+    clima_col: List[str] = []
+    pri_sec_col: List[int] = []
+    rs_col: List[float] = []
+
+    for sec_raw in out["Sector"].astype(str):
+        etf_k = MAPA_SECTOR_ETF.get(sec_raw, "")
+        etfs_col.append(etf_k if etf_k else "—")
+        meta = etf_map.get(etf_k)
+        if meta:
+            clima_col.append(str(meta["Semáforo"]))
+            pri_sec_col.append(int(meta["Prioridad_Sec"]))
+            rs_col.append(float(meta["RS 20d (pp)"]))
+        else:
+            clima_col.append("—")
+            pri_sec_col.append(5)
+            rs_col.append(-999.0)
+
+    out["ETF"] = etfs_col
+    out["Clima Sector"] = clima_col
+    out["_pri_sec"] = pri_sec_col
+    out["_rs_sec"] = rs_col
+
+    etf_flt = str(info_sectores.get("etf_filtro", "Todos los sectores"))
+    if etf_flt != "Todos los sectores":
+        out = out[out["ETF"] == etf_flt].copy()
+
+    if info_sectores.get("priorizar") and not out.empty and "Prioridad" in out.columns:
+        sort_cols = ["Prioridad", "_pri_sec", "_rs_sec"]
+        asc_cols = [True, True, False]
+        if "Z-Score" in out.columns:
+            sort_cols.append("Z-Score")
+            asc_cols.append(True)
+        if "Ticker" in out.columns:
+            sort_cols.append("Ticker")
+            asc_cols.append(True)
+        out = out.sort_values(by=sort_cols, ascending=asc_cols).reset_index(drop=True)
+
+    return out.drop(columns=["_pri_sec", "_rs_sec"], errors="ignore")
 
 def construir_grafico_1d(
     ticker: str,
@@ -2888,6 +3314,7 @@ if estacion_activa == "radar":
 
     if forzar_refresco:
         cargar_datos_swingfolio.clear()
+        cargar_datos_etfs_sectoriales.clear()
         cargar_ticker_individual_1d.clear()
         obtener_cotizaciones_alpaca_iex.clear()
         st.session_state.pop("datos_1d", None)
@@ -3085,6 +3512,9 @@ if estacion_activa == "radar":
         m3.metric("En Tendencia", f"{n_tend}")
         m4.metric("Último Cierre 1D", fecha_ultima)
 
+        # Semáforo de Rotación Sectorial (9 ETFs SPDR vs SPY)
+        info_sectores_radar = render_semaforo_rotacion_sectorial(df_radar)
+
         if filtro_vista == "Señales Activas y En Vigilancia":
             df_mostrar = df_radar[df_radar["Prioridad"] <= 4].copy()
         elif filtro_vista == "Solo Señales Activas":
@@ -3123,6 +3553,14 @@ if estacion_activa == "radar":
             "Diagnóstico",
         ]
 
+        # Integración de rotación sectorial: columnas ETF y Clima Sector + filtro + priorización
+        df_mostrar = enriquecer_radar_con_sectores(df_mostrar, info_sectores_radar)
+        if "ETF" in df_mostrar.columns and "Clima Sector" in df_mostrar.columns and "Sector" in cols_tabla:
+            idx_sec_col = cols_tabla.index("Sector") + 1
+            for col_extra in ("Clima Sector", "ETF"):
+                if col_extra not in cols_tabla:
+                    cols_tabla.insert(idx_sec_col, col_extra)
+
         fuente_px_txt = (
             "Cotización en vivo Alpaca IEX (refresco 60s)"
             if mercado_abierto
@@ -3138,28 +3576,33 @@ if estacion_activa == "radar":
         )
 
         df_tabla_vis = df_mostrar[cols_tabla].copy()
-        st.dataframe(
-            estilizar_tabla_radar(df_tabla_vis),
-            use_container_width=True,
-            hide_index=True,
-            height=min(680, 46 + 36 * max(len(df_tabla_vis), 3)),
-            column_config={
-                "Ticker": st.column_config.TextColumn("Ticker", width="small"),
-                "Empresa": st.column_config.TextColumn("Empresa", width="medium"),
-                "Estado": st.column_config.TextColumn("Estado", width="medium"),
-                "Precio Actual ($)": st.column_config.NumberColumn("Precio Actual", format="$%.2f"),
-                "Var 1D (%)": st.column_config.NumberColumn("Var 1D", format="%+.2f%%"),
-                "Entrada ($)": st.column_config.NumberColumn("Entrada 1D", format="$%.2f"),
-                "Stop Loss ($)": st.column_config.NumberColumn("Stop Loss", format="$%.2f"),
-                "TP1 2R ($)": st.column_config.NumberColumn("TP1 (2R)", format="$%.2f"),
-                "TP2 3R ($)": st.column_config.NumberColumn("TP2 (3R)", format="$%.2f"),
-                "Dist. Stop (%)": st.column_config.NumberColumn("Riesgo %", format="-%.2f%%"),
-                "RSI 14": st.column_config.NumberColumn("RSI", format="%.1f"),
-                "Z-Score": st.column_config.NumberColumn("Z-Score", format="%+.2f"),
-                "Sector": st.column_config.TextColumn("Sector", width="medium"),
-                "Diagnóstico": st.column_config.TextColumn("Diagnóstico", width="large"),
-            },
-        )
+        if df_tabla_vis.empty:
+            st.info("No hay activos que coincidan con la combinación actual de filtro de señal y filtro de ETF/Sector.")
+        else:
+            st.dataframe(
+                estilizar_tabla_radar(df_tabla_vis),
+                use_container_width=True,
+                hide_index=True,
+                height=min(680, 46 + 36 * max(len(df_tabla_vis), 3)),
+                column_config={
+                    "Ticker": st.column_config.TextColumn("Ticker", width="small"),
+                    "Empresa": st.column_config.TextColumn("Empresa", width="medium"),
+                    "Estado": st.column_config.TextColumn("Estado", width="medium"),
+                    "Precio Actual ($)": st.column_config.NumberColumn("Precio Actual", format="$%.2f"),
+                    "Var 1D (%)": st.column_config.NumberColumn("Var 1D", format="%+.2f%%"),
+                    "Entrada ($)": st.column_config.NumberColumn("Entrada 1D", format="$%.2f"),
+                    "Stop Loss ($)": st.column_config.NumberColumn("Stop Loss", format="$%.2f"),
+                    "TP1 2R ($)": st.column_config.NumberColumn("TP1 (2R)", format="$%.2f"),
+                    "TP2 3R ($)": st.column_config.NumberColumn("TP2 (3R)", format="$%.2f"),
+                    "Dist. Stop (%)": st.column_config.NumberColumn("Riesgo %", format="-%.2f%%"),
+                    "RSI 14": st.column_config.NumberColumn("RSI", format="%.1f"),
+                    "Z-Score": st.column_config.NumberColumn("Z-Score", format="%+.2f"),
+                    "Sector": st.column_config.TextColumn("Sector", width="medium"),
+                    "ETF": st.column_config.TextColumn("ETF", width="small"),
+                    "Clima Sector": st.column_config.TextColumn("Clima Sector", width="medium"),
+                    "Diagnóstico": st.column_config.TextColumn("Diagnóstico", width="large"),
+                },
+            )
 
         # Cuadro explicativo institucional de las 5 señales del Semáforo 1D
         render_cuadro_explicativo_senales_html(df_radar=df_radar, mercado_abierto=mercado_abierto)
