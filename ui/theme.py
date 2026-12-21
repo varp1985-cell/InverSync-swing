@@ -243,7 +243,7 @@ def aplicar_tema_institucional() -> None:
             color: #E6EDF3;
         }
 
-        /* Barra visual 1R vs 3R */
+        /* Barra visual 1R vs TP */
         .inv-rr-wrap {
             margin: 12px 0 14px 0;
         }
@@ -260,9 +260,29 @@ def aplicar_tema_institucional() -> None:
         .inv-rr-labels {
             display: flex;
             justify-content: space-between;
+            align-items: flex-start;
+            column-gap: 10px;
+            row-gap: 2px;
             font-family: 'JetBrains Mono', monospace;
-            font-size: 11px;
+            font-size: 10.5px;
+            line-height: 1.35;
             margin-top: 6px;
+        }
+        .inv-rr-labels > span:first-child {
+            flex: 1 1 0;
+            min-width: 0;
+            text-align: left;
+        }
+        .inv-rr-labels > span:nth-child(2):not(:last-child) {
+            flex: 0 0 auto;
+            white-space: nowrap;
+            text-align: center;
+            padding: 0 2px;
+        }
+        .inv-rr-labels > span:last-child {
+            flex: 1 1 0;
+            min-width: 0;
+            text-align: right;
         }
 
         /* Tabs limpias estilo terminal */
@@ -455,27 +475,37 @@ def render_barra_rr(
     beneficio_usd: float,
     ratio_r: float = 3.0,
 ) -> None:
-    """Renderiza una barra proporcional Riesgo (1R) vs Objetivo (3R) estilo bróker."""
-    total = max(abs(riesgo_usd) + abs(beneficio_usd), 0.01)
-    pct_riesgo = round((abs(riesgo_usd) / total) * 100.0, 1)
+    """Renderiza una barra proporcional Riesgo (1R) vs Objetivo (TP) estilo bróker."""
+    r_abs = abs(float(riesgo_usd))
+    b_abs = abs(float(beneficio_usd))
+    if (r_abs + b_abs) > 0:
+        pct_riesgo = (r_abs / (r_abs + b_abs)) * 100.0
+    elif entrada > stop_loss and take_profit > entrada:
+        dist_r = float(entrada) - float(stop_loss)
+        dist_b = float(take_profit) - float(entrada)
+        pct_riesgo = (dist_r / (dist_r + dist_b)) * 100.0
+    else:
+        pct_riesgo = 100.0 / (1.0 + max(float(ratio_r), 0.1))
+
+    pct_riesgo = round(min(90.0, max(10.0, pct_riesgo)), 1)
     pct_benef = round(100.0 - pct_riesgo, 1)
 
-    st.markdown(
-        f"""
-        <div class="inv-rr-wrap">
-            <div class="inv-rr-bar">
-                <div class="inv-rr-risk" style="width: {pct_riesgo}%;"></div>
-                <div class="inv-rr-reward" style="width: {pct_benef}%;"></div>
-            </div>
-            <div class="inv-rr-labels">
-                <span style="color:#F87171;">SL ${stop_loss:,.2f} (-${abs(riesgo_usd):,.2f})</span>
-                <span style="color:#8B949E;">Entrada ${entrada:,.2f} · {ratio_r:.2f}R</span>
-                <span style="color:#34D399;">TP ${take_profit:,.2f} (+${abs(beneficio_usd):,.2f})</span>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    html_rr = (
+        '<div class="inv-rr-wrap">'
+        '<div class="inv-rr-bar">'
+        f'<div class="inv-rr-risk" style="width: {pct_riesgo}%;"></div>'
+        f'<div class="inv-rr-reward" style="width: {pct_benef}%;"></div>'
+        '</div>'
+        '<div class="inv-rr-labels">'
+        f'<span style="color:#F87171;"><span style="white-space:nowrap;">SL ${stop_loss:,.2f}</span> '
+        f'<span style="opacity:0.82;white-space:nowrap;">(-${r_abs:,.2f})</span></span>'
+        f'<span style="color:#8B949E;">{ratio_r:.2f}R</span>'
+        f'<span style="color:#34D399;"><span style="white-space:nowrap;">TP ${take_profit:,.2f}</span> '
+        f'<span style="opacity:0.82;white-space:nowrap;">(+${b_abs:,.2f})</span></span>'
+        '</div>'
+        '</div>'
     )
+    st.markdown(html_rr, unsafe_allow_html=True)
 
 
 def aplicar_layout_plotly_oscuro(
@@ -568,9 +598,9 @@ def render_pestana_metodologia() -> None:
                     Su ventaja nace de <b>limitar las pérdidas a 1 unidad de riesgo (1R)</b> y
                     dejar correr las ganadoras hasta <b>3 unidades (+3R)</b>.<br><br>
                     <b>Ejemplo sobre 10 operaciones (riesgo fijo de $30 por trade):</b><br>
-                    • 6 operaciones tocan Stop Loss: 6 × (-$30) = <span style="color:#F87171;">-$180</span><br>
-                    • 4 operaciones alcanzan Take Profit: 4 × (+$90) = <span style="color:#34D399;">+$360</span><br>
-                    • Resultado neto: <span style="color:#34D399;"><b>+$180</b></span> ganando apenas el 40% de las veces.
+- 6 operaciones tocan Stop Loss: 6 × (-$30) = <span style="color:#F87171;">-$180</span><br>
+- 4 operaciones alcanzan Take Profit: 4 × (+$90) = <span style="color:#34D399;">+$360</span><br>
+- Resultado neto: <span style="color:#34D399;"><b>+$180</b></span> ganando apenas el 40% de las veces.
                 </div>
             </div>
             """,
