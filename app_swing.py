@@ -19,7 +19,7 @@ from engine.journal import (
     construir_bitacora_trades,
     procesar_curva_equity,
 )
-from engine.risk_budget import evaluar_orden_swing
+import engine.risk_budget as _risk_mod
 import engine.signals_1d as _signals_mod
 from engine.swingfolio import (
     calcular_liquidez_20d,
@@ -43,6 +43,20 @@ calcular_indicadores_1d = _signals_mod.calcular_indicadores_1d
 escanear_swingfolio = _signals_mod.escanear_swingfolio
 evaluar_activo_1d = _signals_mod.evaluar_activo_1d
 evaluar_regimen_mercado = _signals_mod.evaluar_regimen_mercado
+
+# Recarga en caliente si Streamlit Cloud mantenía en memoria una versión previa de risk_budget
+if (
+    not hasattr(_risk_mod, "contar_sesiones_nyse")
+    or "earnings_info" not in inspect.signature(_risk_mod.evaluar_orden_swing).parameters
+):
+    _risk_mod = importlib.reload(_risk_mod)
+
+evaluar_orden_swing = _risk_mod.evaluar_orden_swing
+_RISK_SOPORTA_EARNINGS = (
+    hasattr(_risk_mod, "contar_sesiones_nyse")
+    and hasattr(_risk_mod, "hoy_mercado_ny")
+    and "earnings_info" in inspect.signature(evaluar_orden_swing).parameters
+)
 
 # Estaciones principales del menú de navegación
 ESTACIONES_NAV: List[Tuple[str, str]] = [
@@ -1396,23 +1410,27 @@ def _al_mismo_tz(ts_val: pd.Timestamp, ref_idx: pd.DatetimeIndex) -> pd.Timestam
     return ts
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
-def obtener_proximo_earnings(ticker: str) -> Dict[str, Any]:
+@st.cache_data(ttl=21600, show_spinner=False)
+def _obtener_fecha_earnings_iso(ticker: str) -> Optional[str]:
     """
-    Consulta la fecha estimada del próximo reporte trimestral (Earnings) vía Yahoo Finance.
-    Se almacena en caché 24h para no ralentizar cambios de ventana o interruptores.
+    Consulta y cachea (6h) únicamente la fecha ISO ('YYYY-MM-DD') del próximo Earnings
+    vía Yahoo Finance. El conteo de días y sesiones NYSE se calcula en vivo fuera de caché
+    para que nunca quede desfasado al cambiar el día en Nueva York.
     """
-    vacio: Dict[str, Any] = {"disponible": False}
     tk = str(ticker or "").strip().upper()
     if not tk:
-        return vacio
+        return None
 
     try:
         import yfinance as yf
     except Exception:
-        return vacio
+        return None
 
-    hoy = pd.Timestamp.today().normalize()
+    hoy_ny_ts = (
+        pd.Timestamp(_risk_mod.hoy_mercado_ny())
+        if hasattr(_risk_mod, "hoy_mercado_ny")
+        else pd.Timestamp.today().normalize()
+    )
     candidatas: List[pd.Timestamp] = []
 
     def _normalizar_fecha(raw: Any) -> Optional[pd.Timestamp]:
@@ -1434,7 +1452,7 @@ def obtener_proximo_earnings(ticker: str) -> Dict[str, Any]:
     try:
         t_obj = yf.Ticker(tk)
     except Exception:
-        return vacio
+        return None
 
     # Fuente 1: calendar (dict o DataFrame según versión de yfinance)
     try:
@@ -1453,7 +1471,7 @@ def obtener_proximo_earnings(ticker: str) -> Dict[str, Any]:
                 valores_raw.extend(list(cal["Earnings Date"].values.ravel()))
         for v in valores_raw:
             ts_ok = _normalizar_fecha(v)
-            if ts_ok is not None and ts_ok >= hoy:
+            if ts_ok is not None and ts_ok >= hoy_ny_ts:
                 candidatas.append(ts_ok)
     except Exception:
         pass
@@ -1465,29 +1483,56 @@ def obtener_proximo_earnings(ticker: str) -> Dict[str, Any]:
             if isinstance(ed, pd.DataFrame) and not ed.empty:
                 for idx_d in ed.index:
                     ts_ok = _normalizar_fecha(idx_d)
-                    if ts_ok is not None and ts_ok >= hoy:
+                    if ts_ok is not None and ts_ok >= hoy_ny_ts:
                         candidatas.append(ts_ok)
         except Exception:
             pass
 
     if not candidatas:
+        return None
+
+    return min(candidatas).strftime("%Y-%m-%d")
+
+
+def obtener_proximo_earnings(ticker: str, horizonte_dias: int = 20) -> Dict[str, Any]:
+    """
+    Calcula en vivo los días calendario y sesiones hábiles REALES de NYSE (sin feriados)
+    tomando como referencia la fecha actual en horario de Nueva York.
+    """
+    vacio: Dict[str, Any] = {"disponible": False}
+    fecha_iso = _obtener_fecha_earnings_iso(ticker)
+    if not fecha_iso:
         return vacio
 
-    fecha_e = min(candidatas)
-    dias_cal = int((fecha_e - hoy).days)
     try:
-        sesiones_hab = int(len(pd.bdate_range(start=hoy + pd.Timedelta(days=1), end=fecha_e))) if fecha_e > hoy else 0
+        fecha_ts = pd.Timestamp(fecha_iso).normalize()
+        fecha_d = fecha_ts.date()
     except Exception:
-        sesiones_hab = max(0, int(round(dias_cal * 5 / 7)))
+        return vacio
 
+    if hasattr(_risk_mod, "contar_sesiones_nyse"):
+        conteo = _risk_mod.contar_sesiones_nyse(fecha_d)
+        dias_cal = int(conteo["dias_calendario"])
+        ses_hab = int(conteo["sesiones_habiles"])
+    else:
+        hoy_fb = pd.Timestamp.today().normalize()
+        dias_cal = int((fecha_ts - hoy_fb).days)
+        ses_hab = int(len(pd.bdate_range(start=hoy_fb + pd.Timedelta(days=1), end=fecha_ts))) if fecha_ts > hoy_fb else 0
+
+    if dias_cal < 0:
+        return vacio
+
+    hor = max(1, int(horizonte_dias))
     return {
         "disponible": True,
-        "fecha": fecha_e.strftime("%Y-%m-%d"),
-        "fecha_corta": fecha_e.strftime("%d %b %Y"),
-        "fecha_ts": fecha_e,
+        "fecha": fecha_iso,
+        "fecha_corta": fecha_ts.strftime("%d %b %Y"),
+        "fecha_ts": fecha_ts,
         "dias_calendario": dias_cal,
-        "sesiones_habiles": sesiones_hab,
-        "alerta_20d": sesiones_hab <= 20,
+        "sesiones_habiles": ses_hab,
+        "alerta_inminente": ses_hab <= 5,
+        "alerta_horizonte": ses_hab <= hor,
+        "alerta_20d": ses_hab <= 20,
     }
 
 
@@ -1521,8 +1566,9 @@ def _formatear_resumen_capas_html(
     conteo_sig: Dict[str, int],
     mostrar_earnings: bool,
     info_earnings: Optional[Dict[str, Any]],
+    horizonte_dias: int = 20,
 ) -> str:
-    """Resumen compacto con Earnings (E), conteo de señales previas y S/R activos."""
+    """Resumen compacto con Earnings (E) exacto NYSE, conteo de señales previas y S/R activos."""
     partes: List[str] = []
 
     if mostrar_earnings:
@@ -1530,15 +1576,20 @@ def _formatear_resumen_capas_html(
             f_txt = html.escape(str(info_earnings.get("fecha_corta", "")))
             dias_c = int(info_earnings.get("dias_calendario", 0))
             ses_h = int(info_earnings.get("sesiones_habiles", 0))
-            if info_earnings.get("alerta_20d"):
+            if ses_h <= 5:
+                partes.append(
+                    f'<span style="color:#FECACA;background:rgba(239,68,68,0.18);border:1px solid rgba(248,113,113,0.50);border-radius:6px;padding:1px 7px;">'
+                    f'<b>⛔ Earnings (E) INMINENTE:</b> <span class="mono">{f_txt}</span> · {dias_c}d ({ses_h} ses. NYSE)</span>'
+                )
+            elif ses_h <= max(1, int(horizonte_dias)):
                 partes.append(
                     f'<span style="color:#FDE68A;background:rgba(245,158,11,0.16);border:1px solid rgba(251,191,36,0.45);border-radius:6px;padding:1px 7px;">'
-                    f'<b>⚠ Earnings (E):</b> <span class="mono">{f_txt}</span> · {dias_c}d ({ses_h} ses. — dentro del horizonte Swing)</span>'
+                    f'<b>⚠ Earnings (E):</b> <span class="mono">{f_txt}</span> · {dias_c}d ({ses_h} ses. NYSE — dentro de {int(horizonte_dias)} ses.)</span>'
                 )
             else:
                 partes.append(
                     f'<span><b style="color:#FBBF24;">Earnings (E):</b> <span class="mono">{f_txt}</span> '
-                    f'<span style="color:#6E7681;">(en {dias_c}d / ~{ses_h} ses.)</span></span>'
+                    f'<span style="color:#6E7681;">(en {dias_c}d / {ses_h} ses. NYSE)</span></span>'
                 )
         else:
             partes.append('<span style="color:#6E7681;"><b>Earnings (E):</b> Sin fecha confirmada</span>')
@@ -3257,6 +3308,9 @@ elif estacion_activa == "analisis":
             """
         )
 
+        # Auditoría Earnings independiente del interruptor visual del gráfico
+        info_earn_auditoria = obtener_proximo_earnings(tk_boleta, horizonte_dias=horizonte_tm)
+
         # Gráfico 1D visible por defecto en esta estación (ventana + 6 capas persistentes)
         with st.expander(
             f"📊 Gráfico Diario 1D — {tk_boleta} ({nombre_emp_b}) · Niveles Entrada / SL / TP1 / TP2",
@@ -3274,11 +3328,7 @@ elif estacion_activa == "analisis":
                 if cfg_g_b["mostrar_senales"]
                 else {"ema": 0, "roja": 0, "doble": 0}
             )
-            info_earn_b = (
-                obtener_proximo_earnings(tk_boleta)
-                if cfg_g_b["mostrar_earnings"]
-                else {"disponible": False}
-            )
+            info_earn_b = info_earn_auditoria if cfg_g_b["mostrar_earnings"] else {"disponible": False}
             resumen_capas_b = _formatear_resumen_capas_html(
                 niveles_sr=niveles_sr_b,
                 mostrar_sr=cfg_g_b["mostrar_sr"],
@@ -3286,6 +3336,7 @@ elif estacion_activa == "analisis":
                 conteo_sig=conteo_sig_b,
                 mostrar_earnings=cfg_g_b["mostrar_earnings"],
                 info_earnings=info_earn_b,
+                horizonte_dias=horizonte_tm,
             )
             if resumen_capas_b:
                 md_html(resumen_capas_b)
@@ -3411,6 +3462,11 @@ elif estacion_activa == "analisis":
                 render_guia_montecarlo_html(n_sims=10000, horizonte=horizonte_tm)
 
         st.divider()
+        kwargs_riesgo: Dict[str, Any] = {}
+        if _RISK_SOPORTA_EARNINGS:
+            kwargs_riesgo["earnings_info"] = info_earn_auditoria
+            kwargs_riesgo["horizonte_dias"] = horizonte_tm
+
         eval_riesgo = evaluar_orden_swing(
             ticker=tk_boleta,
             sector=str(fila_b["Sector"]),
@@ -3428,6 +3484,7 @@ elif estacion_activa == "analisis":
             max_posiciones=max_posiciones,
             max_por_sector=max_por_sector,
             ratio_minimo=1.95,
+            **kwargs_riesgo,
         )
         eval_riesgo = ajustar_auditoria_orden(
             eval_riesgo=eval_riesgo,
