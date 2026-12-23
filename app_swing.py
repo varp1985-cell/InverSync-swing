@@ -1018,10 +1018,10 @@ def render_boleta_bracket_html(
                 <div style="width:{pct_riesgo_bar}%;background:linear-gradient(90deg,#EF4444,#F87171);"></div>
                 <div style="width:{pct_benef_bar}%;background:linear-gradient(90deg,#10B981,#34D399);"></div>
             </div>
-            <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-top:6px;font-family:'JetBrains Mono',monospace;">
-                <span style="color:#FCA5A5;">SL ${bol['stop_price']:,.2f} (-${bol['perdida_planeada_usd']:,.2f})</span>
-                <span style="color:#94A3B8;">{bol['ratio_r']:.2f}R</span>
-                <span style="color:#6EE7B7;">TP ${bol['tp_price']:,.2f} (+${bol['ganancia_objetivo_usd']:,.2f})</span>
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;column-gap:10px;font-size:10.5px;line-height:1.35;margin-top:6px;font-family:'JetBrains Mono',monospace;">
+                <span style="flex:1 1 0;min-width:0;text-align:left;color:#FCA5A5;"><span style="white-space:nowrap;">SL ${bol['stop_price']:,.2f}</span> <span style="opacity:0.85;white-space:nowrap;">(-${bol['perdida_planeada_usd']:,.2f})</span></span>
+                <span style="flex:0 0 auto;white-space:nowrap;text-align:center;padding:0 4px;color:#94A3B8;font-weight:600;">{bol['ratio_r']:.2f}R</span>
+                <span style="flex:1 1 0;min-width:0;text-align:right;color:#6EE7B7;"><span style="white-space:nowrap;">TP ${bol['tp_price']:,.2f}</span> <span style="opacity:0.85;white-space:nowrap;">(+${bol['ganancia_objetivo_usd']:,.2f})</span></span>
             </div>
         </div>
         <div class="inv-ticket-row"><span class="inv-ticket-key">Sector</span><span class="inv-ticket-val">{html.escape(str(bol['sector']))}</span></div>
@@ -4028,12 +4028,64 @@ elif estacion_activa == "seguimiento":
             "<div style='padding-top:8px; font-size:13px; color:#8B949E;'>Monitoreo visual en tiempo real de tus posiciones abiertas y órdenes Bracket pendientes en Alpaca Paper.</div>"
         )
 
+    # Rescatar patas de salida OCO en estado 'held' de posiciones abiertas
+    # (Alpaca las omite en status=open&nested=true cuando la orden madre BUY ya pasó a 'filled')
+    ESTADOS_ORDEN_VIVA = {
+        "new",
+        "held",
+        "accepted",
+        "pending_new",
+        "partially_filled",
+        "accepted_for_bidding",
+        "pending_replace",
+    }
+    simbolos_con_posicion = {
+        str(p.get("symbol", "")).upper() for p in posiciones_activas if p.get("symbol")
+    }
+    ordenes_salidas_oco: List[Dict[str, Any]] = []
+    if simbolos_con_posicion:
+        try:
+            resp_oco = requests.get(
+                f"{broker.base_url}/v2/orders",
+                headers=broker.headers,
+                params={
+                    "status": "all",
+                    "symbols": ",".join(sorted(simbolos_con_posicion)),
+                    "limit": 100,
+                    "nested": "false",
+                },
+                timeout=8,
+            )
+            if resp_oco.ok:
+                for o_raw in resp_oco.json() or []:
+                    if not isinstance(o_raw, dict):
+                        continue
+                    tk_raw = str(o_raw.get("symbol", "")).upper()
+                    lado_raw = str(o_raw.get("side", "")).lower()
+                    st_raw = str(o_raw.get("status", "")).lower()
+                    if (
+                        tk_raw in simbolos_con_posicion
+                        and lado_raw == "sell"
+                        and st_raw in ESTADOS_ORDEN_VIVA
+                    ):
+                        ordenes_salidas_oco.append(o_raw)
+        except Exception:
+            ordenes_salidas_oco = []
+
+    ids_abiertas = {str(o.get("id", "")) for o in ordenes_abiertas if o.get("id")}
+    ordenes_visibles = list(ordenes_abiertas) + [
+        o for o in ordenes_salidas_oco if str(o.get("id", "")) not in ids_abiertas
+    ]
+
     # Mapa de salidas activas (SL y TP) en Alpaca para cruzar con posiciones abiertas
     niveles_por_simbolo: Dict[str, Dict[str, Optional[float]]] = {}
-    for o in ordenes_abiertas:
+    for o in ordenes_visibles:
         tk_ord = str(o.get("symbol", "")).upper()
         lado_ord = str(o.get("side", "")).lower()
         tipo_ord = str(o.get("type", "")).lower()
+        st_ord = str(o.get("status", "")).lower()
+        if st_ord and st_ord not in ESTADOS_ORDEN_VIVA:
+            continue
         info_tk = niveles_por_simbolo.setdefault(tk_ord, {"sl": None, "tp": None})
 
         niv_nested = broker.extraer_niveles_bracket(o)
@@ -4303,17 +4355,26 @@ elif estacion_activa == "seguimiento":
 
     st.divider()
     st.markdown("##### Órdenes Bracket y Pendientes en Cola")
-    if ordenes_abiertas:
+    if ordenes_visibles:
         filas_ord: List[Dict[str, Any]] = []
         opciones_cancelar: Dict[str, str] = {}
 
-        for o in ordenes_abiertas:
+        for o in ordenes_visibles:
             niveles = broker.extraer_niveles_bracket(o)
-            lim_p = float(o["limit_price"]) if o.get("limit_price") else None
-            sl_p = niveles["sl_price"] if niveles["sl_price"] is not None else (
-                float(o["stop_price"]) if o.get("stop_price") else None
-            )
-            tp_p = niveles["tp_price"]
+            lado_o_up = str(o.get("side", "")).upper()
+            tipo_o_up = str(o.get("type", "")).upper()
+            lim_raw = float(o["limit_price"]) if o.get("limit_price") else None
+            stop_raw = float(o["stop_price"]) if o.get("stop_price") else None
+
+            if lado_o_up == "SELL":
+                ent_col = None
+                sl_p = stop_raw if tipo_o_up in ("STOP", "STOP_LIMIT") else niveles.get("sl_price")
+                tp_p = lim_raw if tipo_o_up == "LIMIT" else niveles.get("tp_price")
+            else:
+                ent_col = lim_raw
+                sl_p = niveles["sl_price"] if niveles.get("sl_price") is not None else stop_raw
+                tp_p = niveles.get("tp_price")
+
             oid = str(o.get("id", ""))
             tk_o = str(o.get("symbol", "")).upper()
             snap_ord = cotizaciones_vivo.get(tk_o)
@@ -4323,11 +4384,11 @@ elif estacion_activa == "seguimiento":
                 {
                     "Ticker": tk_o,
                     "Empresa": obtener_nombre_empresa(tk_o, activos_manuales),
-                    "Lado": str(o.get("side", "")).upper(),
-                    "Tipo": str(o.get("type", "")).upper(),
+                    "Lado": lado_o_up,
+                    "Tipo": tipo_o_up,
                     "Cant.": o.get("qty"),
                     "Precio Actual ($)": px_ord_act,
-                    "Entrada ($)": lim_p,
+                    "Entrada ($)": ent_col,
                     "Stop Loss ($)": sl_p,
                     "Take Profit ($)": tp_p,
                     "Clase": o.get("order_class") or "simple",
@@ -4335,7 +4396,8 @@ elif estacion_activa == "seguimiento":
                     "Estado": str(o.get("status", "")).upper(),
                 }
             )
-            etiqueta = f"{tk_o} · {str(o.get('side', '')).upper()} {o.get('qty')} ({o.get('status')}) · ID {oid[:8]}"
+            tag_prot = " [SALIDA PROTECCIÓN]" if (lado_o_up == "SELL" and tk_o in simbolos_con_posicion) else ""
+            etiqueta = f"{tk_o} · {lado_o_up} {tipo_o_up} {o.get('qty')} ({o.get('status')}){tag_prot} · ID {oid[:8]}"
             opciones_cancelar[etiqueta] = oid
 
         df_ord = pd.DataFrame(filas_ord)
