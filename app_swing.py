@@ -811,12 +811,468 @@ def render_estacion_metodologia_pro(equity: float, riesgo_pct: float, riesgo_usd
     )
 
 
+# ==============================================================================
+# SELLO DE SALUD DEL NEGOCIO (4 CHECKS FUNDAMENTALES DE JOHN · 6D / DECA-PRO)
+# ==============================================================================
+def _formatear_usd_compacto(valor: Optional[float]) -> str:
+    """Formatea cifras contables grandes en USD ($24.5B, $850M, -$1.2B)."""
+    if valor is None or (isinstance(valor, float) and (math.isnan(valor) or math.isinf(valor))):
+        return "N/D"
+    v = float(valor)
+    signo = "-" if v < 0 else ""
+    abs_v = abs(v)
+    if abs_v >= 1e12:
+        return f"{signo}${abs_v / 1e12:.2f}T"
+    if abs_v >= 1e9:
+        return f"{signo}${abs_v / 1e9:.1f}B"
+    if abs_v >= 1e6:
+        return f"{signo}${abs_v / 1e6:.0f}M"
+    return f"{signo}${abs_v:,.0f}"
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def evaluar_salud_negocio_4d(ticker: str, precio_ref: float = 0.0) -> Dict[str, Any]:
+    """
+    Evalúa en segundo plano (caché 24h) los 4 pilares fundamentales de John:
+    1. Ventas (¿Cuánto vende y crece?)
+    2. Rentabilidad y Caja (¿Cuánto le queda limpio tras sus gastos?)
+    3. Solvencia (¿Qué deuda tiene frente a su caja/EBITDA?)
+    4. Retorno al Accionista (¿Paga dividendo sostenible o reinvierte con alta rentabilidad?)
+    """
+    tk = str(ticker or "").strip().upper()
+    vacio: Dict[str, Any] = {
+        "disponible": False,
+        "es_etf": False,
+        "ticker": tk,
+        "score": 0,
+        "max_score": 4,
+        "etiqueta": "SIN DATOS FUNDAMENTALES",
+        "variante": "warn",
+        "pilares": [],
+        "resumen_portero": "No fue posible confirmar estados financieros en Yahoo Finance; verifica fundamentales manualmente.",
+    }
+    if not tk:
+        return vacio
+
+    try:
+        import yfinance as yf
+        t_obj = yf.Ticker(tk)
+        info = t_obj.info or {}
+    except Exception:
+        return vacio
+
+    if not isinstance(info, dict) or not info:
+        return vacio
+
+    quote_type = str(info.get("quoteType") or "").upper()
+    if quote_type == "ETF" or tk in {"SPY", "QQQ", "VOO", "XLK", "XLF", "XLV", "XLE", "XLI", "XLP", "XLY", "XLC", "XLB"}:
+        return {
+            "disponible": True,
+            "es_etf": True,
+            "ticker": tk,
+            "score": 4,
+            "max_score": 4,
+            "etiqueta": "ETF DIVERSIFICADO",
+            "variante": "info",
+            "pilares": [],
+            "resumen_portero": "Instrumento ETF diversificado: exento de auditoría contable individual.",
+        }
+
+    def _num(val: Any) -> Optional[float]:
+        if val is None:
+            return None
+        try:
+            f = float(val)
+            return None if (math.isnan(f) or math.isinf(f)) else f
+        except Exception:
+            return None
+
+    sector_yf = str(info.get("sector") or "").strip()
+    es_financiero = "financial" in sector_yf.lower()
+    es_infra_regulada = any(k in sector_yf.lower() for k in ("utilities", "real estate"))
+
+    rev = _num(info.get("totalRevenue"))
+    rev_g = _num(info.get("revenueGrowth"))
+    ni = _num(info.get("netIncomeToCommon"))
+    pm = _num(info.get("profitMargins"))
+    om = _num(info.get("operatingMargins"))
+    fcf = _num(info.get("freeCashflow"))
+    ocf = _num(info.get("operatingCashflow"))
+    cash = _num(info.get("totalCash"))
+    debt = _num(info.get("totalDebt"))
+    dte = _num(info.get("debtToEquity"))
+    ebitda = _num(info.get("ebitda"))
+    roe = _num(info.get("returnOnEquity"))
+    roa = _num(info.get("returnOnAssets"))
+    div_rate = _num(info.get("dividendRate"))
+    trail_dy = _num(info.get("trailingAnnualDividendYield"))
+    payout_raw = _num(info.get("payoutRatio"))
+    eps_trail = _num(info.get("trailingEps"))
+    px = (
+        _num(info.get("currentPrice"))
+        or _num(info.get("regularMarketPrice"))
+        or _num(info.get("previousClose"))
+        or (_num(precio_ref) if precio_ref > 0 else None)
+    )
+
+    # Plan B contable si Yahoo omite ingresos, utilidad o crecimiento YoY en info
+    if any(x is None for x in (rev, rev_g, ni)):
+        try:
+            fin = t_obj.financials
+            if isinstance(fin, pd.DataFrame) and not fin.empty:
+                c0 = fin.columns[0]
+                for nom_r in ("Total Revenue", "Operating Revenue"):
+                    if nom_r in fin.index and pd.notna(fin.loc[nom_r, c0]):
+                        if rev is None:
+                            rev = _num(fin.loc[nom_r, c0])
+                        if rev_g is None and len(fin.columns) >= 2:
+                            c1 = fin.columns[1]
+                            r1 = _num(fin.loc[nom_r, c1])
+                            if r1 and r1 > 0 and rev is not None:
+                                rev_g = (rev - r1) / r1
+                        break
+                if ni is None:
+                    for nom_ni in ("Net Income", "Net Income Common Stockholders"):
+                        if nom_ni in fin.index and pd.notna(fin.loc[nom_ni, c0]):
+                            ni = _num(fin.loc[nom_ni, c0])
+                            break
+        except Exception:
+            pass
+
+    if pm is None and ni is not None and rev and rev > 0:
+        pm = ni / rev
+
+    if all(x is None for x in (rev, pm, debt, cash, roe)):
+        return vacio
+
+    pilares: List[Dict[str, Any]] = []
+    puntos = 0
+    alertas_cortas: List[str] = []
+
+    # ---- 1. VENTAS (¿Cuánto vende?) ----
+    rev_txt = _formatear_usd_compacto(rev)
+    if rev is not None and rev > 0:
+        if rev_g is not None:
+            rg_pct = rev_g * 100.0
+            ok_ventas = rg_pct >= -2.0
+            est_v = "CRECIENDO" if rg_pct >= 2.0 else ("ESTABLES" if ok_ventas else "CAYENDO")
+            metrica_v = f"{rev_txt} ({rg_pct:+.1f}% YoY)"
+            det_v = "Demanda comercial activa y estable." if ok_ventas else "Facturación contrayéndose año contra año."
+        else:
+            ok_ventas = True
+            est_v = "POSITIVAS"
+            metrica_v = f"{rev_txt} (YoY N/D)"
+            det_v = "Facturación positiva confirmada."
+    else:
+        ok_ventas = False
+        est_v = "DÉBIL / N/D"
+        metrica_v = rev_txt
+        det_v = "Sin ingresos operativos verificables."
+
+    if ok_ventas:
+        puntos += 1
+    else:
+        alertas_cortas.append("ventas en caída")
+    pilares.append(
+        {
+            "num": "01 · VENTAS",
+            "cumple": ok_ventas,
+            "estado": est_v,
+            "metrica": metrica_v,
+            "detalle": det_v,
+        }
+    )
+
+    # ---- 2. RENTABILIDAD Y CAJA (¿Cuánto le queda?) ----
+    pm_pct = (pm * 100.0) if pm is not None else None
+    om_pct = (om * 100.0) if om is not None else None
+    flujo_ref = fcf if fcf is not None else ocf
+    flujo_lbl = "FCF" if fcf is not None else ("OCF" if ocf is not None else "Caja")
+
+    if es_financiero:
+        roe_pct_f = (roe * 100.0) if roe is not None else 0.0
+        ok_margen = bool((pm_pct is not None and pm_pct >= 10.0) or roe_pct_f >= 8.0)
+        metrica_m = f"Margen {pm_pct:.1f}% · ROE {roe_pct_f:.1f}%" if pm_pct is not None else f"ROE {roe_pct_f:.1f}%"
+    else:
+        tiene_caja_pos = (flujo_ref is None) or (flujo_ref > 0)
+        ok_margen = bool(pm_pct is not None and pm_pct >= 5.0 and tiene_caja_pos)
+        flujo_txt = _formatear_usd_compacto(flujo_ref) if flujo_ref is not None else "N/D"
+        if pm_pct is not None:
+            metrica_m = f"Neto {pm_pct:.1f}% · {flujo_lbl} {flujo_txt}"
+        elif om_pct is not None:
+            metrica_m = f"Oper. {om_pct:.1f}% · {flujo_lbl} {flujo_txt}"
+        else:
+            metrica_m = f"{flujo_lbl} {flujo_txt}"
+
+    if ok_margen:
+        puntos += 1
+        est_m = "RENTABLE (>15%)" if (pm_pct is not None and pm_pct >= 15.0) else "POSITIVO"
+        det_m = "Convierte ventas en beneficio real y flujo positivo."
+    else:
+        alertas_cortas.append("margen/caja débil")
+        est_m = "COMPRIMIDO"
+        det_m = "Margen estrecho o flujo de caja negativo tras gastos."
+
+    pilares.append(
+        {
+            "num": "02 · RENTABILIDAD",
+            "cumple": ok_margen,
+            "estado": est_m,
+            "metrica": metrica_m,
+            "detalle": det_m,
+        }
+    )
+
+    # ---- 3. DEUDA Y SOLVENCIA (¿Qué deuda tiene?) ----
+    if es_financiero:
+        roa_pct = (roa * 100.0) if roa is not None else None
+        ok_deuda = bool((roa_pct is not None and roa_pct >= 0.5) or (pm_pct is not None and pm_pct >= 12.0))
+        est_d = "BANCA SÓLIDA" if ok_deuda else "REVISAR BALANCE"
+        metrica_d = f"ROA {roa_pct:.2f}% · Liquidez {_formatear_usd_compacto(cash)}" if roa_pct is not None else f"Liquidez {_formatear_usd_compacto(cash)}"
+        det_d = "Estructura bancaria evaluada por retorno sobre activos."
+    else:
+        tope_nd_ebitda = 6.0 if es_infra_regulada else 4.0
+        tope_dte = 260.0 if es_infra_regulada else 180.0
+        base_flujo_d = (
+            ebitda
+            if (ebitda is not None and ebitda > 0)
+            else (ocf if (ocf is not None and ocf > 0) else None)
+        )
+        lbl_base_d = "EBITDA" if (ebitda is not None and ebitda > 0) else "OCF"
+
+        if debt is not None and cash is not None:
+            deuda_neta = debt - cash
+            if deuda_neta <= 0:
+                ok_deuda = True
+                est_d = "CAJA NETA"
+                metrica_d = f"Caja > Deuda ({_formatear_usd_compacto(abs(deuda_neta))})"
+                det_d = "Tiene más efectivo disponible que deuda financiera total."
+            elif base_flujo_d is not None:
+                ratio_nd = deuda_neta / base_flujo_d
+                ok_deuda = ratio_nd <= tope_nd_ebitda
+                est_d = "CONTROLADA" if ok_deuda else "ELEVADA"
+                metrica_d = f"Deuda Neta {ratio_nd:.1f}x {lbl_base_d}"
+                det_d = (
+                    f"Deuda neta {_formatear_usd_compacto(deuda_neta)} manejable con su flujo."
+                    if ok_deuda
+                    else f"Supera el umbral prudente ({tope_nd_ebitda:.1f}x {lbl_base_d})."
+                )
+            elif dte is not None:
+                ok_deuda = dte <= tope_dte
+                est_d = "MANEJABLE" if ok_deuda else "APALANCADA"
+                metrica_d = f"Deuda/Patrim. {dte:.0f}%"
+                det_d = "Apalancamiento dentro de rango operativo." if ok_deuda else "Apalancamiento contable exigente."
+            else:
+                ok_deuda = debt <= (rev * 0.8 if rev else debt)
+                est_d = "MODERADA" if ok_deuda else "ALTA"
+                metrica_d = f"Deuda {_formatear_usd_compacto(debt)}"
+                det_d = f"Efectivo en caja: {_formatear_usd_compacto(cash)}."
+        elif dte is not None:
+            ok_deuda = dte <= tope_dte
+            est_d = "MANEJABLE" if ok_deuda else "APALANCADA"
+            metrica_d = f"Deuda/Patrim. {dte:.0f}%"
+            det_d = "Evaluado sobre relación deuda/patrimonio."
+        else:
+            ok_deuda = True
+            est_d = "SIN DEUDA / N/D"
+            metrica_d = "Sin pasivo crítico"
+            det_d = "No registra deuda financiera significativa."
+
+    if ok_deuda:
+        puntos += 1
+    else:
+        alertas_cortas.append("deuda exigente")
+    pilares.append(
+        {
+            "num": "03 · SOLVENCIA",
+            "cumple": ok_deuda,
+            "estado": est_d,
+            "metrica": metrica_d,
+            "detalle": det_d,
+        }
+    )
+
+    # ---- 4. RETORNO AL ACCIONISTA (¿Devuelve dinero o capitaliza valor?) ----
+    dy_pct = 0.0
+    if div_rate and div_rate > 0 and px and px > 0:
+        dy_pct = (div_rate / px) * 100.0
+    elif trail_dy and trail_dy > 0:
+        dy_pct = trail_dy * 100.0 if trail_dy <= 1.0 else trail_dy
+
+    payout_pct: Optional[float] = None
+    if div_rate and div_rate > 0 and eps_trail is not None:
+        payout_pct = 999.0 if eps_trail <= 0 else (div_rate / eps_trail) * 100.0
+    elif payout_raw is not None and payout_raw > 0:
+        payout_pct = payout_raw * 100.0 if payout_raw <= 3.0 else payout_raw
+
+    roe_pct = (roe * 100.0) if roe is not None else None
+    roa_pct_r = (roa * 100.0) if roa is not None else None
+    tope_payout = 110.0 if es_infra_regulada else 85.0
+
+    if dy_pct >= 0.15:
+        if payout_pct is None:
+            ok_ret = bool(ok_margen)
+            est_r = "DIVIDENDO ACTIVO" if ok_ret else "REVISAR PAYOUT"
+            metrica_r = f"Yield {dy_pct:.2f}%"
+            det_r = "Distribuye efectivo periódico al accionista."
+        elif 0.0 < payout_pct <= tope_payout:
+            ok_ret = True
+            est_r = "DIVIDENDO SANO"
+            metrica_r = f"Yield {dy_pct:.2f}% · Payout {payout_pct:.0f}%"
+            det_r = "Pago respaldado por ganancias sin ahogar el negocio."
+        else:
+            ok_ret = bool(flujo_ref is not None and flujo_ref > 0 and payout_pct <= 100.0)
+            est_r = "CUBIERTO POR CAJA" if ok_ret else "PAYOUT EXIGIDO"
+            p_lbl = ">100% (EPS≤0)" if payout_pct >= 500 else f"{payout_pct:.0f}%"
+            metrica_r = f"Yield {dy_pct:.2f}% · Payout {p_lbl}"
+            det_r = "Paga un porcentaje muy alto de sus beneficios actuales."
+    else:
+        alta_rent_cap = bool(
+            (roe_pct is not None and roe_pct >= 12.0)
+            or (roa_pct_r is not None and roa_pct_r >= 6.0)
+            or (pm_pct is not None and pm_pct >= 12.0)
+        )
+        ok_ret = bool(alta_rent_cap and (flujo_ref is None or flujo_ref > 0))
+        if ok_ret:
+            est_r = "REINVERSIÓN ALTA"
+            if roe_pct is not None and roe_pct > 0:
+                metrica_r = f"Sin div. · ROE {roe_pct:.1f}%"
+            elif pm_pct is not None:
+                metrica_r = f"Sin div. · Margen {pm_pct:.1f}%"
+            else:
+                metrica_r = "Sin div. · Flujo positivo"
+            det_r = "No reparte dividendo, pero compone capital con alta rentabilidad."
+        else:
+            est_r = "SIN RETORNO CLARO"
+            metrica_r = f"Yield 0% · ROE {roe_pct:.1f}%" if roe_pct is not None else "Yield 0%"
+            det_r = "No paga dividendo ni muestra alta rentabilidad sobre capital."
+
+    if ok_ret:
+        puntos += 1
+    else:
+        alertas_cortas.append("retorno/payout débil")
+    pilares.append(
+        {
+            "num": "04 · ACCIONISTA",
+            "cumple": ok_ret,
+            "estado": est_r,
+            "metrica": metrica_r,
+            "detalle": det_r,
+        }
+    )
+
+    if puntos >= 3:
+        etiqueta = f"NEGOCIO SÓLIDO ({puntos}/4)"
+        variante = "pass"
+        resumen_p = (
+            f"Calidad fundamental aprobada ({puntos}/4 pilares: {metrica_v} | {metrica_m} | {metrica_d} | {metrica_r})."
+        )
+    elif puntos == 2:
+        etiqueta = "SALUD MIXTA (2/4)"
+        variante = "warn"
+        resumen_p = (
+            f"Fundamentales mixtos (2/4 pilares; vigilar {', '.join(alertas_cortas)}). Verifica si el descuento compensa."
+        )
+    else:
+        etiqueta = f"DETERIORO ({puntos}/4)"
+        variante = "block"
+        resumen_p = (
+            f"Posible trampa de valor ({puntos}/4 pilares; debilidad en {', '.join(alertas_cortas)}). Extrema cautela."
+        )
+
+    return {
+        "disponible": True,
+        "es_etf": False,
+        "ticker": tk,
+        "score": puntos,
+        "max_score": 4,
+        "etiqueta": etiqueta,
+        "variante": variante,
+        "pilares": pilares,
+        "resumen_portero": resumen_p,
+    }
+
+
+def render_sello_salud_negocio_html(salud: Dict[str, Any], z_score: float, prioridad: int) -> None:
+    """
+    Renderiza en 02 · Análisis y Ejecución la cinta de 4 tarjetas fundamentales
+    respondiendo a la pregunta de John según la zona de precio actual (Z-Score).
+    """
+    if not salud.get("disponible"):
+        md_html(
+            '<div style="background:#111723;border:1px solid #2A354B;border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:12.5px;color:#94A3B8;">'
+            '<b style="color:#FBBF24;">Salud del Negocio (4D):</b> Datos fundamentales temporalmente no disponibles en Yahoo Finance para este símbolo.'
+            '</div>'
+        )
+        return
+
+    if salud.get("es_etf"):
+        md_html(
+            f'<div style="background:#111723;border:1px solid #26334D;border-left:3px solid #38BDF8;border-radius:10px;padding:10px 14px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:12.5px;color:#CBD5E1;">'
+            f'<span><b>Filtro Fundamental (John):</b> Instrumento ETF diversificado (riesgo específico de balance diluido entre la canasta).</span>'
+            f'{badge_html(html.escape(str(salud["etiqueta"])), "info")}'
+            f'</div>'
+        )
+        return
+
+    pts = int(salud.get("score", 0))
+    en_descuento = (z_score <= -1.2) or (prioridad == 3)
+    extendida = z_score >= 1.5
+
+    if pts >= 3 and en_descuento:
+        lectura_john = "Negocio sano en zona de descuento: el mercado pide menos por una empresa sólida (escenario ideal de rotación)."
+        borde_izq = "#34D399"
+    elif pts >= 3 and extendida:
+        lectura_john = "Gran negocio, pero precio extendido (+1.5σ): espera un descanso antes de perseguir arriba."
+        borde_izq = "#38BDF8"
+    elif pts >= 3:
+        lectura_john = "Negocio sólido acompañando la estructura técnica (sin señales de deterioro en sus cuentas)."
+        borde_izq = "#26A69A"
+    elif pts == 2:
+        lectura_john = "Negocio con señales mixtas: revisa los pilares en ámbar para confirmar que la caída no venga por deterioro operativo."
+        borde_izq = "#FBBF24"
+    else:
+        lectura_john = "Alerta de posible trampa de valor: la debilidad del precio coincide con deterioro real en ventas, caja o deuda."
+        borde_izq = "#F87171"
+
+    cards: List[str] = []
+    for p in salud.get("pilares", []):
+        ok = bool(p["cumple"])
+        c_top = "#34D399" if ok else "#F59E0B"
+        pill_p = badge_html(html.escape(str(p["estado"])), "pass" if ok else "warn")
+        cards.append(
+            f'<div style="background:#141B28;border:1px solid #263146;border-top:2px solid {c_top};border-radius:9px;padding:10px 12px;">'
+            f'<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;">'
+            f'<span style="font-size:10.5px;font-weight:700;letter-spacing:0.05em;color:#94A3B8;">{html.escape(str(p["num"]))}</span>'
+            f'{pill_p}'
+            f'</div>'
+            f'<div class="mono" style="font-size:13px;font-weight:700;color:#F0F6FC;margin-bottom:3px;">{html.escape(str(p["metrica"]))}</div>'
+            f'<div style="font-size:11.5px;color:#8B949E;line-height:1.38;">{html.escape(str(p["detalle"]))}</div>'
+            f'</div>'
+        )
+
+    panel_html = (
+        f'<div style="background:#101622;border:1px solid #243044;border-left:4px solid {borde_izq};border-radius:11px;padding:12px 14px;margin:2px 0 12px 0;">'
+        f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">'
+        f'<div>'
+        f'<span style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#60A5FA;font-weight:700;">Sello Fundamental · ¿Rebaja de precio o deterioro del negocio?</span>'
+        f'<div style="font-size:13px;color:#E6EDF3;margin-top:2px;">{html.escape(lectura_john)}</div>'
+        f'</div>'
+        f'{badge_html(html.escape(str(salud["etiqueta"])), str(salud["variante"]))}'
+        f'</div>'
+        f'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:9px;">{"".join(cards)}</div>'
+        f'</div>'
+    )
+    md_html(panel_html)
+
+
 def ajustar_auditoria_orden(
     eval_riesgo: Dict[str, Any],
     es_orden_limit: bool,
     mercado_abierto: bool,
+    salud_negocio: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Unifica nomenclatura institucional (Monte Carlo / TP1 2.0R) y ajusta horario para órdenes Limit."""
+    """Unifica nomenclatura institucional (Monte Carlo / TP1 2.0R), ajusta horario Limit e inyecta Salud del Negocio (4D)."""
     checks_nuevos: List[Dict[str, Any]] = []
     for chk in eval_riesgo.get("checks", []):
         copia = dict(chk)
@@ -837,19 +1293,48 @@ def ajustar_auditoria_orden(
 
         checks_nuevos.append(copia)
 
-    eval_riesgo["checks"] = checks_nuevos
-
     if (not mercado_abierto) and es_orden_limit:
         eval_riesgo["alertas"] = [
             alerta
             for alerta in eval_riesgo.get("alertas", [])
             if "Mercado NY cerrado" not in str(alerta)
         ]
-        if not eval_riesgo.get("bloqueos") and not eval_riesgo["alertas"]:
-            eval_riesgo["veredicto"] = "🟢 PASS"
+
+    # Inyectar regla preventiva fundamental: Salud del Negocio (4D)
+    if salud_negocio is not None:
+        if not salud_negocio.get("disponible"):
+            msg_s = str(salud_negocio.get("resumen_portero") or "Fundamentales sin confirmar en Yahoo Finance.")
+            estado_s = "🟡 WARN"
+            eval_riesgo.setdefault("alertas", []).append(msg_s)
+        elif salud_negocio.get("es_etf") or int(salud_negocio.get("score", 0)) >= 3:
+            msg_s = str(salud_negocio.get("resumen_portero") or "Negocio fundamentalmente sólido.")
+            estado_s = "🟢 PASS"
+        else:
+            msg_s = str(salud_negocio.get("resumen_portero") or "Debilidad fundamental detectada.")
+            estado_s = "🟡 WARN"
+            eval_riesgo.setdefault("alertas", []).append(msg_s)
+
+        checks_nuevos.append(
+            {
+                "Regla": "Salud del Negocio (4D)",
+                "Estado": estado_s,
+                "Detalle": msg_s,
+            }
+        )
+
+    eval_riesgo["checks"] = checks_nuevos
+
+    if eval_riesgo.get("bloqueos"):
+        eval_riesgo["veredicto"] = "🔴 BLOCK"
+        eval_riesgo["aprobada"] = False
+    elif eval_riesgo.get("alertas"):
+        eval_riesgo["veredicto"] = "🟡 PASS CON ALERTAS"
+        eval_riesgo["aprobada"] = True
+    else:
+        eval_riesgo["veredicto"] = "🟢 PASS"
+        eval_riesgo["aprobada"] = True
 
     return eval_riesgo
-
 
 def _aplicar_estilo_celda(styler: Any, func: Any, subset: List[str]) -> Any:
     """Compatibilidad entre Pandas Styler.map (>=2.1) y Styler.applymap (<2.1)."""
@@ -3315,6 +3800,7 @@ if estacion_activa == "radar":
     if forzar_refresco:
         cargar_datos_swingfolio.clear()
         cargar_datos_etfs_sectoriales.clear()
+        evaluar_salud_negocio_4d.clear()
         cargar_ticker_individual_1d.clear()
         obtener_cotizaciones_alpaca_iex.clear()
         st.session_state.pop("datos_1d", None)
@@ -3754,6 +4240,14 @@ elif estacion_activa == "analisis":
         # Auditoría Earnings independiente del interruptor visual del gráfico
         info_earn_auditoria = obtener_proximo_earnings(tk_boleta, horizonte_dias=horizonte_tm)
 
+        # Sello Fundamental (4 Checks de John): ¿Rebaja de precio o deterioro del negocio?
+        info_salud_b = evaluar_salud_negocio_4d(tk_boleta, precio_ref=px_actual_b)
+        render_sello_salud_negocio_html(
+            salud=info_salud_b,
+            z_score=float(fila_b["Z-Score"]),
+            prioridad=int(fila_b["Prioridad"]),
+        )
+        
         # Gráfico 1D visible por defecto en esta estación (ventana + 6 capas persistentes)
         with st.expander(
             f"📊 Gráfico Diario 1D — {tk_boleta} ({nombre_emp_b}) · Niveles Entrada / SL / TP1 / TP2",
@@ -3933,6 +4427,7 @@ elif estacion_activa == "analisis":
             eval_riesgo=eval_riesgo,
             es_orden_limit=es_orden_limit,
             mercado_abierto=mercado_abierto,
+            salud_negocio=info_salud_b,
         )
 
         # Validar negociabilidad en Alpaca si es un activo buscado manualmente fuera del Swingfolio 30
