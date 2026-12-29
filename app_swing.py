@@ -1590,7 +1590,108 @@ def render_termometro_progreso_html(
     </div>
     """
     md_html(bloque)
+    
+def render_banda_seguimiento_compacta_html(
+    ticker: str,
+    nombre_empresa: str,
+    sector: str,
+    es_posicion: bool,
+    dias_cola: int,
+    qty: float,
+    entrada: float,
+    precio_actual: float,
+    stop_loss: Optional[float],
+    take_profit: Optional[float],
+    colchon_sl_pct: float,
+    pnl_usd: float,
+    mult_r_vivo: float,
+    falta_tp_usd: float,
+) -> None:
+    """
+    Fusiona la tarjeta lateral y el termómetro de recorrido en una sola banda horizontal
+    compacta para liberar el 100% del ancho de pantalla al gráfico diario 1D.
+    """
+    qty_txt = f"{int(qty)}" if qty % 1 == 0 else f"{qty}"
+    pill_estado = badge_html(
+        "EN MERCADO" if es_posicion else f"EN COLA · {dias_cola}D",
+        "pass" if es_posicion else "warn",
+    )
+    sl_txt = f"${stop_loss:,.2f}" if stop_loss else "No detectado"
+    tp_txt = f"${take_profit:,.2f}" if take_profit else "No detectado"
+    lbl_ent = "Entrada Ejec." if es_posicion else "Entrada Límite"
+    lbl_res = "PnL Abierto" if es_posicion else "Meta TP1"
+    color_res = ("#34D399" if pnl_usd >= 0 else "#F87171") if es_posicion else "#6EE7B7"
+    val_res = f"${pnl_usd:+,.2f} ({mult_r_vivo:+.2f}R)" if es_posicion else f"+${falta_tp_usd:,.2f}"
 
+    def _chip(k: str, v: str, c_val: str = "#E6EDF3") -> str:
+        return (
+            '<div style="background:#0E131D;border:1px solid #222C3F;border-radius:7px;padding:5px 10px;min-width:96px;">'
+            f'<div style="font-size:10px;text-transform:uppercase;letter-spacing:0.05em;color:#8B949E;">{html.escape(k)}</div>'
+            f'<div class="mono" style="font-size:12.5px;font-weight:700;color:{c_val};margin-top:1px;">{html.escape(v)}</div>'
+            '</div>'
+        )
+
+    chips_html = "".join(
+        [
+            _chip("Cantidad", f"{qty_txt} acc."),
+            _chip(lbl_ent, f"${entrada:,.2f}", "#93C5FD"),
+            _chip("Precio Actual", f"${precio_actual:,.2f}", "#FDE68A"),
+            _chip("Stop Loss", sl_txt, "#FCA5A5"),
+            _chip("Take Profit", tp_txt, "#6EE7B7"),
+            _chip("Colchón SL", f"{colchon_sl_pct:+.2f}%"),
+            _chip(lbl_res, val_res, color_res),
+        ]
+    )
+
+    termo_html = ""
+    if stop_loss and take_profit and take_profit > stop_loss:
+        rango_total = max(0.01, take_profit - stop_loss)
+        pos_entrada_pct = min(95.0, max(5.0, ((entrada - stop_loss) / rango_total) * 100.0))
+        pos_actual_pct = min(100.0, max(0.0, ((precio_actual - stop_loss) / rango_total) * 100.0))
+        riesgo_unit = max(0.01, entrada - stop_loss)
+        mult_r_bar = (precio_actual - entrada) / riesgo_unit
+
+        if not es_posicion:
+            dist_gatillo_pct = ((precio_actual - entrada) / entrada) * 100.0 if entrada > 0 else 0.0
+            color_dot = "#38BDF8"
+            sub_estado = f"En cola · Precio actual a {dist_gatillo_pct:+.2f}% de tu entrada límite (${entrada:,.2f})"
+        else:
+            color_dot = "#34D399" if precio_actual >= entrada else "#F87171"
+            avance_tp_pct = (
+                ((precio_actual - entrada) / max(0.01, take_profit - entrada)) * 100.0
+                if precio_actual >= entrada
+                else -((entrada - precio_actual) / riesgo_unit) * 100.0
+            )
+            sub_estado = f"Recorrido actual: {mult_r_bar:+.2f}R ({avance_tp_pct:+.1f}% hacia el objetivo)"
+
+        termo_html = (
+            '<div style="margin-top:9px;padding-top:8px;border-top:1px solid #1F283A;">'
+            '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:11px;margin-bottom:5px;">'
+            f'<span class="mono" style="color:#FCA5A5;font-weight:600;">SL ${stop_loss:,.2f} (-1R)</span>'
+            f'<span style="color:#B6C0CE;">{html.escape(sub_estado)}</span>'
+            f'<span class="mono" style="color:#6EE7B7;font-weight:700;">TP1 ${take_profit:,.2f}</span>'
+            '</div>'
+            f'<div style="position:relative;height:9px;border-radius:999px;background:linear-gradient(90deg,rgba(239,68,68,0.35) 0%,rgba(148,163,184,0.22) {pos_entrada_pct:.1f}%,rgba(16,185,129,0.35) 100%);">'
+            f'<div style="position:absolute;left:{pos_entrada_pct:.1f}%;top:-2px;bottom:-2px;width:2px;background:#94A3B8;" title="Entrada ${entrada:,.2f}"></div>'
+            f'<div style="position:absolute;left:calc({pos_actual_pct:.1f}% - 6px);top:-2.5px;width:14px;height:14px;border-radius:50%;background:{color_dot};border:2px solid #FFFFFF;box-shadow:0 0 7px {color_dot};"></div>'
+            '</div>'
+            '</div>'
+        )
+
+    panel = (
+        '<div style="background:#121824;border:1px solid #263146;border-radius:11px;padding:11px 14px;margin:6px 0 10px 0;">'
+        '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">'
+        '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">'
+        f'<span style="font-family:\'JetBrains Mono\',monospace;font-size:19px;font-weight:800;color:#F0F6FC;">{html.escape(ticker)}</span>'
+        f'<span style="font-size:12.5px;color:#94A3B8;">{html.escape(nombre_empresa)} · {html.escape(sector)}</span>'
+        f'{pill_estado}'
+        '</div>'
+        f'<div style="display:flex;flex-wrap:wrap;gap:7px;align-items:center;">{chips_html}</div>'
+        '</div>'
+        f'{termo_html}'
+        '</div>'
+    )
+    md_html(panel)
 
 def verificar_acceso() -> bool:
     """Bloquea el panel con la contraseña configurada en st.secrets['auth']['password']."""
@@ -2785,8 +2886,8 @@ def construir_grafico_1d(
         rows=3,
         cols=1,
         shared_xaxes=True,
-        vertical_spacing=0.045,
-        row_heights=[0.60, 0.20, 0.20],
+        vertical_spacing=0.038,
+        row_heights=[0.64, 0.18, 0.18],
     )
 
     # Recolectar únicamente los valores Y de las capas ACTIVAS para auto-escalar bien
@@ -3120,8 +3221,8 @@ def construir_grafico_1d(
         )
 
     # ---- PÍLDORAS EN EL MARGEN FUTURO + CONECTORES INDEPENDIENTES ----
-    altura_total = 700 if len(df_ind) >= 85 else 640
-    altura_piso1_px = 0.60 * max(320.0, float(altura_total - 135))
+    altura_total = 720 if len(df_ind) >= 85 else 680
+    altura_piso1_px = 0.64 * max(340.0, float(altura_total - 158))
     pildoras_pos = _calcular_posiciones_pildoras(
         pildoras_derecha,
         y_min=y_min_plot,
@@ -3293,8 +3394,8 @@ def construir_grafico_1d(
         xaxis3_rangeslider_visible=False,
         hovermode="x unified",
         hoverlabel=dict(bgcolor="#0F1522", bordercolor="#2B3852", font=dict(color="#F0F6FC", size=12)),
-        legend=dict(orientation="h", yanchor="top", y=-0.075, xanchor="center", x=0.5),
-        margin=dict(l=18, r=72, t=58, b=76),
+        legend=dict(orientation="h", yanchor="top", y=-0.105, xanchor="center", x=0.5),
+        margin=dict(l=18, r=72, t=52, b=106),
     )
     fig.update_xaxes(
         range=[fecha_ini_x, fecha_fin_x],
@@ -4674,7 +4775,7 @@ elif estacion_activa == "seguimiento":
     st.markdown("#### 📡 Cabina Gráfica de Seguimiento")
     if operaciones_seguimiento:
         op_label = st.selectbox(
-            "Selecciona la operación activa o pendiente a monitorear:",
+            "📡 Cabina Gráfica de Seguimiento — Operación activa o en cola:",
             options=list(operaciones_seguimiento.keys()),
             key="sel_monitor_vivo",
         )
@@ -4692,12 +4793,26 @@ elif estacion_activa == "seguimiento":
         riesgo_u_mon = max(0.01, ent_mon - sl_mon)
         tp2_ref_mon = round(ent_mon + 3.0 * riesgo_u_mon, 2)
 
-        render_termometro_progreso_html(
-            precio_actual=act_mon,
+        es_pos = op_sel["modo"] == "POSICION"
+        mult_r_vivo = (act_mon - ent_mon) / riesgo_u_mon if es_pos else 0.0
+        falta_tp_usd = max(0.0, (tp_mon - act_mon) * op_sel["qty"])
+        colchon_sl_pct = ((act_mon - sl_mon) / act_mon) * 100.0 if act_mon > 0 else 0.0
+
+        render_banda_seguimiento_compacta_html(
+            ticker=tk_mon,
+            nombre_empresa=nom_mon,
+            sector=mapa_sectores.get(tk_mon, "Acción EE. UU."),
+            es_posicion=es_pos,
+            dias_cola=int(op_sel["dias_cola"]),
+            qty=float(op_sel["qty"]),
             entrada=ent_mon,
+            precio_actual=act_mon,
             stop_loss=op_sel["sl"],
             take_profit=op_sel["tp"],
-            modo_cola=(op_sel["modo"] == "ORDEN_COLA"),
+            colchon_sl_pct=colchon_sl_pct,
+            pnl_usd=float(op_sel["pnl_usd"]),
+            mult_r_vivo=mult_r_vivo,
+            falta_tp_usd=falta_tp_usd,
         )
 
         if op_sel["modo"] == "ORDEN_COLA" and op_sel["dias_cola"] >= 3:
@@ -4706,93 +4821,62 @@ elif estacion_activa == "seguimiento":
                 f"Verifica que la estructura técnica en 1D siga vigente antes de mantenerla activa."
             )
 
-        c_gmon, c_tmon = st.columns([2.3, 1.0])
-        with c_gmon:
-            if df_mon is not None and not df_mon.empty:
-                cfg_g_mon = render_controles_grafico_1d(prefijo="seguimiento", ventana_default="3M", compacto=True)
-                niveles_sr_mon = (
-                    calcular_niveles_horizontales_pendientes(df_mon, precio_ref=act_mon)
-                    if cfg_g_mon["mostrar_sr"]
-                    else {"resistencias": [], "soportes": []}
-                )
-                conteo_sig_mon = (
-                    _contar_senales_ventana(df_mon, cfg_g_mon["n_velas"])
-                    if cfg_g_mon["mostrar_senales"]
-                    else {"ema": 0, "roja": 0, "doble": 0}
-                )
-                info_earn_mon = (
-                    obtener_proximo_earnings(tk_mon)
-                    if cfg_g_mon["mostrar_earnings"]
-                    else {"disponible": False}
-                )
-                resumen_capas_mon = _formatear_resumen_capas_html(
-                    niveles_sr=niveles_sr_mon,
-                    mostrar_sr=cfg_g_mon["mostrar_sr"],
-                    mostrar_senales=cfg_g_mon["mostrar_senales"],
-                    conteo_sig=conteo_sig_mon,
-                    mostrar_earnings=cfg_g_mon["mostrar_earnings"],
-                    info_earnings=info_earn_mon,
-                )
-                if resumen_capas_mon:
-                    md_html(resumen_capas_mon)
-
-                fig_mon = construir_grafico_1d(
-                    ticker=tk_mon,
-                    df_1d=df_mon,
-                    stop_sug=sl_mon,
-                    tp1_2r=tp_mon,
-                    tp2_3r=tp2_ref_mon,
-                    entry_ref=ent_mon,
-                    n_velas=cfg_g_mon["n_velas"],
-                    sombrear_zonas=cfg_g_mon["sombrear_zonas"],
-                    precio_vivo=act_mon,
-                    titulo_custom=f"{tk_mon} ({nom_mon}) · Seguimiento en Vivo ({cfg_g_mon['ventana']} · {'En Mercado' if op_sel['modo'] == 'POSICION' else 'Orden en Cola'})",
-                    mostrar_sr=cfg_g_mon["mostrar_sr"],
-                    niveles_sr=niveles_sr_mon,
-                    mostrar_emas=cfg_g_mon["mostrar_emas"],
-                    mostrar_canal=cfg_g_mon["mostrar_canal"],
-                    mostrar_senales=cfg_g_mon["mostrar_senales"],
-                    mostrar_earnings=cfg_g_mon["mostrar_earnings"],
-                    info_earnings=info_earn_mon,
-                )
-                st.plotly_chart(fig_mon, use_container_width=True)
-            else:
-                st.info(f"No se pudieron descargar velas históricas 1D para graficar `{tk_mon}`.")
-
-        with c_tmon:
-            es_pos = op_sel["modo"] == "POSICION"
-            mult_r_vivo = (act_mon - ent_mon) / riesgo_u_mon if es_pos else 0.0
-            falta_tp_usd = max(0.0, (tp_mon - act_mon) * op_sel["qty"])
-            colchon_sl_pct = ((act_mon - sl_mon) / act_mon) * 100.0 if act_mon > 0 else 0.0
-            color_pnl_m = "#34D399" if op_sel["pnl_usd"] >= 0 else "#F87171"
-
-            md_html(
-                f"""
-                <div class="inv-ticket">
-                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-                        <div>
-                            <div style="font-family:'JetBrains Mono',monospace; font-size:20px; font-weight:700; color:#E6EDF3;">{tk_mon}</div>
-                            <div style="font-size:12px; color:#8B949E;">{html.escape(nom_mon)} · {html.escape(mapa_sectores.get(tk_mon, 'Acción EE. UU.'))}</div>
-                        </div>
-                        {badge_html("EN MERCADO" if es_pos else f"EN COLA · {op_sel['dias_cola']}D", "pass" if es_pos else "warn")}
-                    </div>
-                    <div class="inv-ticket-row"><span class="inv-ticket-key">Cantidad</span><span class="inv-ticket-val">{int(op_sel['qty']) if op_sel['qty'] % 1 == 0 else op_sel['qty']} acc.</span></div>
-                    <div class="inv-ticket-row"><span class="inv-ticket-key">{'Entrada Ejecutada' if es_pos else 'Entrada Límite'}</span><span class="inv-ticket-val">${ent_mon:,.2f}</span></div>
-                    <div class="inv-ticket-row"><span class="inv-ticket-key">Precio Actual</span><span class="inv-ticket-val" style="color:#FDE68A;">${act_mon:,.2f}</span></div>
-                    <div class="inv-ticket-row"><span class="inv-ticket-key">Stop Loss Activo</span><span class="inv-ticket-val" style="color:#FCA5A5;">{f'${op_sel["sl"]:,.2f}' if op_sel['sl'] else 'No detectado'}</span></div>
-                    <div class="inv-ticket-row"><span class="inv-ticket-key">Take Profit Activo</span><span class="inv-ticket-val" style="color:#6EE7B7; font-weight:700;">{f'${op_sel["tp"]:,.2f}' if op_sel['tp'] else 'No detectado'}</span></div>
-                    <div class="inv-ticket-row"><span class="inv-ticket-key">Colchón sobre SL</span><span class="inv-ticket-val">{colchon_sl_pct:+.2f}%</span></div>
-                    <div class="inv-ticket-row"><span class="inv-ticket-key">{'PnL Abierto' if es_pos else 'Por ganar hacia TP1'}</span><span class="inv-ticket-val" style="color:{color_pnl_m if es_pos else '#6EE7B7'};">{f"${op_sel['pnl_usd']:+,.2f} ({mult_r_vivo:+.2f}R)" if es_pos else f"+${falta_tp_usd:,.2f}"}</span></div>
-                </div>
-                """
+        if df_mon is not None and not df_mon.empty:
+            cfg_g_mon = render_controles_grafico_1d(prefijo="seguimiento", ventana_default="3M", compacto=False)
+            niveles_sr_mon = (
+                calcular_niveles_horizontales_pendientes(df_mon, precio_ref=act_mon)
+                if cfg_g_mon["mostrar_sr"]
+                else {"resistencias": [], "soportes": []}
             )
+            conteo_sig_mon = (
+                _contar_senales_ventana(df_mon, cfg_g_mon["n_velas"])
+                if cfg_g_mon["mostrar_senales"]
+                else {"ema": 0, "roja": 0, "doble": 0}
+            )
+            info_earn_mon = (
+                obtener_proximo_earnings(tk_mon)
+                if cfg_g_mon["mostrar_earnings"]
+                else {"disponible": False}
+            )
+            resumen_capas_mon = _formatear_resumen_capas_html(
+                niveles_sr=niveles_sr_mon,
+                mostrar_sr=cfg_g_mon["mostrar_sr"],
+                mostrar_senales=cfg_g_mon["mostrar_senales"],
+                conteo_sig=conteo_sig_mon,
+                mostrar_earnings=cfg_g_mon["mostrar_earnings"],
+                info_earnings=info_earn_mon,
+            )
+            if resumen_capas_mon:
+                md_html(resumen_capas_mon)
+
+            fig_mon = construir_grafico_1d(
+                ticker=tk_mon,
+                df_1d=df_mon,
+                stop_sug=sl_mon,
+                tp1_2r=tp_mon,
+                tp2_3r=tp2_ref_mon,
+                entry_ref=ent_mon,
+                n_velas=cfg_g_mon["n_velas"],
+                sombrear_zonas=cfg_g_mon["sombrear_zonas"],
+                precio_vivo=act_mon,
+                titulo_custom=f"{tk_mon} ({nom_mon}) · Seguimiento en Vivo ({cfg_g_mon['ventana']} · {'En Mercado' if es_pos else 'Orden en Cola'})",
+                mostrar_sr=cfg_g_mon["mostrar_sr"],
+                niveles_sr=niveles_sr_mon,
+                mostrar_emas=cfg_g_mon["mostrar_emas"],
+                mostrar_canal=cfg_g_mon["mostrar_canal"],
+                mostrar_senales=cfg_g_mon["mostrar_senales"],
+                mostrar_earnings=cfg_g_mon["mostrar_earnings"],
+                info_earnings=info_earn_mon,
+            )
+            st.plotly_chart(fig_mon, use_container_width=True)
+        else:
+            st.info(f"No se pudieron descargar velas históricas 1D para graficar `{tk_mon}`.")
     else:
         st.info(
             "No tienes posiciones abiertas ni órdenes pendientes en Alpaca en este momento. "
             "En cuanto envíes una orden Bracket desde **`02 · Análisis y Ejecución`**, aquí aparecerá automáticamente su gráfico 1D de seguimiento en vivo y su barra de progreso hacia TP1. "
             "(Para revisar gráficamente tus operaciones ya finalizadas como KO o AAPL, abre **`04 · Bitácora y Replay`**)."
         )
-
     st.divider()
     st.markdown("##### Posiciones Activas en Alpaca")
     if posiciones_activas:
