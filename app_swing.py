@@ -1271,8 +1271,9 @@ def ajustar_auditoria_orden(
     es_orden_limit: bool,
     mercado_abierto: bool,
     salud_negocio: Optional[Dict[str, Any]] = None,
+    contexto_gatillo: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Unifica nomenclatura institucional (Monte Carlo / TP1 2.0R), ajusta horario Limit e inyecta Salud del Negocio (4D)."""
+    """Unifica nomenclatura institucional, horario Limit, Confirmación Gatillo 1D y Salud del Negocio (4D)."""
     checks_nuevos: List[Dict[str, Any]] = []
     for chk in eval_riesgo.get("checks", []):
         copia = dict(chk)
@@ -1300,7 +1301,42 @@ def ajustar_auditoria_orden(
             if "Mercado NY cerrado" not in str(alerta)
         ]
 
-    # Inyectar regla preventiva fundamental: Salud del Negocio (4D)
+    # Regla preventiva HeatMap: Confirmación Gatillo 1D vs. Posible Entrada Anticipada
+    if contexto_gatillo is not None:
+        pri_g = int(contexto_gatillo.get("prioridad", 7))
+        est_g = str(contexto_gatillo.get("estado_corto", "NEUTRO"))
+        cierre_g = float(contexto_gatillo.get("cierre_1d", 0.0) or 0.0)
+        entry_g = float(contexto_gatillo.get("entry_in", 0.0) or 0.0)
+        pos_g = float(contexto_gatillo.get("pos_entrada", cierre_g) or cierre_g)
+
+        if pri_g <= 3:
+            estado_g = "🟢 PASS"
+            msg_g = "Señal activa confirmada al cierre diario (1D)."
+        elif cierre_g > 0 and entry_g <= cierre_g * 0.993:
+            dist_g = ((entry_g - cierre_g) / cierre_g) * 100.0
+            estado_g = "🟡 WARN"
+            msg_g = (
+                f"Entrada Limit anticipada en zona proyectada (${entry_g:,.2f}, {dist_g:+.1f}% vs. cierre) "
+                "sin vela 1D de giro aún. Vigila reacción al llegar a la zona."
+            )
+            eval_riesgo.setdefault("alertas", []).append(msg_g)
+        else:
+            estado_g = "🟡 WARN"
+            msg_g = (
+                f"Activo en {est_g} (sin gatillo 1D hoy). Espera confirmación al cierre o simula la "
+                f"Posible Entrada HeatMap (${pos_g:,.2f})."
+            )
+            eval_riesgo.setdefault("alertas", []).append(msg_g)
+
+        checks_nuevos.append(
+            {
+                "Regla": "Confirmación Gatillo 1D",
+                "Estado": estado_g,
+                "Detalle": msg_g,
+            }
+        )
+
+    # Regla preventiva fundamental: Salud del Negocio (4D)
     if salud_negocio is not None:
         if not salud_negocio.get("disponible"):
             msg_s = str(salud_negocio.get("resumen_portero") or "Fundamentales sin confirmar en Yahoo Finance.")
@@ -1336,6 +1372,7 @@ def ajustar_auditoria_orden(
 
     return eval_riesgo
 
+
 def _aplicar_estilo_celda(styler: Any, func: Any, subset: List[str]) -> Any:
     """Compatibilidad entre Pandas Styler.map (>=2.1) y Styler.applymap (<2.1)."""
     if hasattr(styler, "map"):
@@ -1344,7 +1381,7 @@ def _aplicar_estilo_celda(styler: Any, func: Any, subset: List[str]) -> Any:
 
 
 def estilizar_tabla_radar(df_vis: pd.DataFrame) -> Any:
-    """Aplica colores dinámicos por estado corto, precio actual, entrada 1D y niveles operativos."""
+    """Aplica colores dinámicos por estado corto, clima sectorial, cercanía HeatMap y niveles."""
     def _color_estado(val: Any) -> str:
         txt = str(val or "").strip().upper()
         if txt == "SEÑAL ACTIVA":
@@ -1356,6 +1393,29 @@ def estilizar_tabla_radar(df_vis: pd.DataFrame) -> Any:
         if txt == "ZONA EXTENDIDA":
             return "color: #C084FC; font-weight: 700;"
         return "color: #6E7681;"
+
+    def _color_clima_sec(val: Any) -> str:
+        txt = str(val or "").strip().upper()
+        if "FAVOR" in txt:
+            return "color: #34D399; font-weight: 700;"
+        if "GIRO" in txt:
+            return "color: #38BDF8; font-weight: 700;"
+        if "MIXTO" in txt:
+            return "color: #FBBF24; font-weight: 600;"
+        if "BAJISTA" in txt:
+            return "color: #F87171; font-weight: 600;"
+        return "color: #8B949E;"
+
+    def _color_dist_zona(val: Any) -> str:
+        try:
+            v = float(val)
+        except Exception:
+            return ""
+        if abs(v) <= 0.25:
+            return "color: #34D399; font-weight: 700; background-color: rgba(16, 185, 129, 0.10);"
+        if -3.5 <= v < -0.25:
+            return "color: #FDE68A; font-weight: 700; background-color: rgba(245, 158, 11, 0.10);"
+        return "color: #94A3B8;"
 
     def _color_var(val: Any) -> str:
         try:
@@ -1401,12 +1461,18 @@ def estilizar_tabla_radar(df_vis: pd.DataFrame) -> Any:
     styler = df_vis.style
     if "Estado" in df_vis.columns:
         styler = _aplicar_estilo_celda(styler, _color_estado, ["Estado"])
+    if "Clima Sector" in df_vis.columns:
+        styler = _aplicar_estilo_celda(styler, _color_clima_sec, ["Clima Sector"])
     if "Ticker" in df_vis.columns:
         styler = _aplicar_estilo_celda(styler, lambda _: "font-weight: 700; color: #F0F6FC;", ["Ticker"])
     if "Empresa" in df_vis.columns:
         styler = _aplicar_estilo_celda(styler, lambda _: "color: #CBD5E1;", ["Empresa"])
     if "Precio Actual ($)" in df_vis.columns:
         styler = _aplicar_estilo_celda(styler, lambda _: "font-weight: 700; color: #F8FAFC;", ["Precio Actual ($)"])
+    if "Pos. Entrada ($)" in df_vis.columns:
+        styler = _aplicar_estilo_celda(styler, lambda _: "color: #FDE68A; font-weight: 600;", ["Pos. Entrada ($)"])
+    if "Dist. Zona (%)" in df_vis.columns:
+        styler = _aplicar_estilo_celda(styler, _color_dist_zona, ["Dist. Zona (%)"])
     if "Entrada ($)" in df_vis.columns:
         styler = _aplicar_estilo_celda(styler, lambda _: "color: #93C5FD; font-weight: 600;", ["Entrada ($)"])
     if "Diagnóstico" in df_vis.columns:
@@ -1839,7 +1905,7 @@ def render_controles_grafico_1d(
     emas_val = bool(st.session_state.get("capa_emas_activa", True))
     canal_val = bool(st.session_state.get("capa_canal_activa", True))
     somb_val = bool(st.session_state.get("capa_sombreado_activa", True))
-    sr_val = bool(st.session_state.get("sr_horizontales_activo", False))
+    sr_val = bool(st.session_state.get("sr_horizontales_activo", True))
     sig_val = bool(st.session_state.get("capa_senales_activa", True))
     earn_val = bool(st.session_state.get("capa_earnings_activa", True))
 
@@ -1895,12 +1961,12 @@ def render_controles_grafico_1d(
     def _tog_sr() -> bool:
         return bool(
             st.toggle(
-                "Niveles S/R",
+                "Zonas HeatMap",
                 value=sr_val,
                 key=f"tog_sr_{prefijo}",
                 on_change=_sync_estado_sesion,
                 args=(f"tog_sr_{prefijo}", "sr_horizontales_activo", True),
-                help="Proyecta hasta 3 techos verdes (máximos no superados) y 3 pisos rojos (mínimos no perforados) con confirmación de 5 velas por lado.",
+                help="Pinta franjas verdes de objetivo (R1-R3), franjas rojas de soporte (S1-S3) y la caja proyectada de Posible Entrada (POS) cuando el activo aún no dio gatillo hoy.",
             )
         )
 
@@ -1944,7 +2010,7 @@ def render_controles_grafico_1d(
         with c6:
             mostrar_earnings = _tog_earn()
     else:
-        c1, c2, c3, c4, c5, c6 = st.columns([0.85, 1.12, 1.10, 1.05, 0.92, 1.08])
+        c1, c2, c3, c4, c5, c6 = st.columns([0.82, 1.08, 1.06, 1.22, 0.88, 1.05])
         with c1:
             mostrar_emas = _tog_emas()
         with c2:
@@ -2810,6 +2876,349 @@ def enriquecer_radar_con_sectores(
 
     return out.drop(columns=["_pri_sec", "_rs_sec"], errors="ignore")
 
+# ==============================================================================
+# MOTOR DE ZONAS HEATMAP Y POSIBLE ENTRADA PROYECTADA (ENFOQUE A + B)
+# ==============================================================================
+def calcular_plan_heatmap_1d(
+    df_1d: pd.DataFrame,
+    precio_ref: Optional[float] = None,
+    prioridad: int = 7,
+    stop_actual: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    Combina pivotes estructurales pendientes (R1-R3 / S1-S3), medias EMA 21/50 y
+    bandas de regresión (±1.5σ) para estimar Posible Entrada, Stop bajo zona y 1.ª Zona Verde.
+    """
+    vacio: Dict[str, Any] = {
+        "disponible": False,
+        "es_proyectado": False,
+        "en_zona_ahora": False,
+        "etiqueta_modo": "SIN DATOS",
+        "variante_modo": "neutral",
+        "origen_zona": "Historial insuficiente",
+        "entrada_plan": 0.0,
+        "zona_baja": 0.0,
+        "zona_alta": 0.0,
+        "dist_entrada_pct": 0.0,
+        "stop_plan": 0.0,
+        "dist_stop_plan_pct": 0.0,
+        "riesgo_unit": 0.0,
+        "tp1_plan_2r": 0.0,
+        "tp2_plan_3r": 0.0,
+        "zona_verde_r1": None,
+        "objetivo_verde": 0.0,
+        "recorrido_verde_r": 0.0,
+        "techo_cercano_alerta": False,
+        "atr_14": 0.0,
+        "niveles_sr": {"resistencias": [], "soportes": []},
+    }
+    if df_1d is None or df_1d.empty or len(df_1d) < 30:
+        return vacio
+
+    closes_s = pd.to_numeric(df_1d["Close"], errors="coerce").dropna()
+    highs_s = pd.to_numeric(df_1d["High"], errors="coerce").reindex(closes_s.index)
+    lows_s = pd.to_numeric(df_1d["Low"], errors="coerce").reindex(closes_s.index)
+    if len(closes_s) < 30:
+        return vacio
+
+    cierre_1d = float(closes_s.iloc[-1])
+    px = float(precio_ref) if (precio_ref and precio_ref > 0) else cierre_1d
+
+    ema21 = float(closes_s.ewm(span=21, adjust=False).mean().iloc[-1])
+    ema50 = float(closes_s.ewm(span=50, adjust=False).mean().iloc[-1])
+    prev_c = closes_s.shift(1)
+    tr = pd.concat(
+        [
+            (highs_s - lows_s),
+            (highs_s - prev_c).abs(),
+            (lows_s - prev_c).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+    atr_raw = float(tr.rolling(14, min_periods=1).mean().iloc[-1])
+    atr = atr_raw if (np.isfinite(atr_raw) and atr_raw > 0) else (px * 0.02)
+    swing_low_10 = float(lows_s.tail(10).min())
+
+    win = closes_s.tail(100).to_numpy(dtype=float)
+    if len(win) >= 20:
+        x_arr = np.arange(len(win), dtype=float)
+        dx = x_arr - x_arr.mean()
+        denom = float((dx * dx).sum())
+        pend = float(((win - win.mean()) * dx).sum() / denom) if denom > 0 else 0.0
+        y_hat = win.mean() + pend * dx
+        sd = float((win - y_hat).std(ddof=1)) if len(win) > 2 else (atr * 1.2)
+        sd = sd if (np.isfinite(sd) and sd > 1e-6) else (atr * 1.2)
+        z_val = float((win[-1] - y_hat[-1]) / sd)
+        banda_roja = float(y_hat[-1] - 1.5 * sd)
+        banda_verde = float(y_hat[-1] + 1.5 * sd)
+    else:
+        z_val = 0.0
+        banda_roja = ema50 - 1.5 * atr
+        banda_verde = ema50 + 1.5 * atr
+
+    niveles_sr = calcular_niveles_horizontales_pendientes(df_1d, precio_ref=px)
+    resistencias = niveles_sr.get("resistencias", [])
+    soportes = niveles_sr.get("soportes", [])
+    s1 = float(soportes[0]["precio"]) if soportes else None
+    r1 = float(resistencias[0]["precio"]) if resistencias else None
+
+    pri = int(prioridad)
+    if pri <= 3:
+        es_proyectado = False
+        en_zona_ahora = True
+        etiqueta_modo = "ZONA ACTIVA HOY"
+        variante_modo = "pass"
+        ent = round(cierre_1d, 2)
+        piso_cerca = s1 if (s1 and abs(ent - s1) <= 1.5 * atr) else (ent - 0.45 * atr)
+        z_baja = round(max(0.05, min(piso_cerca, ent - 0.20 * atr)), 2)
+        z_alta = round(ent, 2)
+        if stop_actual and 0 < stop_actual < ent:
+            sl = round(float(stop_actual), 2)
+        else:
+            sl = round(max(0.05, min(swing_low_10 - 0.20 * atr, ent - atr)), 2)
+        origen = "Gatillo diario 1D confirmado"
+
+    elif pri in (5, 6):
+        es_proyectado = True
+        en_zona_ahora = False
+        etiqueta_modo = "POSIBLE ENTRADA · PULLBACK"
+        variante_modo = "info"
+        ema_obj = ema21 if ema21 <= px - 0.35 * atr else min(ema21, ema50, px - 0.80 * atr)
+        if s1 and (px * 0.84 <= s1 <= px * 0.992) and abs(s1 - ema_obj) <= 2.2 * atr:
+            z_baja_raw = min(s1, ema_obj) - 0.15 * atr
+            z_alta_raw = max(s1, ema_obj) + 0.15 * atr
+            if (z_alta_raw - z_baja_raw) > 1.15 * atr:
+                mid = 0.5 * (s1 + ema_obj)
+                z_baja_raw, z_alta_raw = mid - 0.5 * atr, mid + 0.5 * atr
+            z_baja = round(max(0.05, z_baja_raw), 2)
+            z_alta = round(min(px * 0.995, max(z_baja + 0.05, z_alta_raw)), 2)
+            ent = round(min(px * 0.992, 0.55 * z_alta + 0.45 * z_baja), 2)
+            origen = "Confluencia EMA 21 + Piso histórico S1"
+        else:
+            ent = round(max(0.05, min(px * 0.99, ema_obj)), 2)
+            z_baja = round(max(0.05, ent - 0.40 * atr), 2)
+            z_alta = round(min(px * 0.995, ent + 0.25 * atr), 2)
+            origen = "Descanso proyectado hacia EMA 21/50"
+
+        sl_cand = min(z_baja - 0.65 * atr, ent - 1.10 * atr)
+        if s1 and s1 < ent and (ent - s1) <= 2.2 * atr:
+            sl_cand = min(sl_cand, s1 - 0.25 * atr)
+        sl = round(max(0.05, sl_cand), 2)
+
+    else:
+        es_proyectado = True
+        if z_val <= -1.35:
+            en_zona_ahora = True
+            etiqueta_modo = "EN ZONA ROJA · ESPERAR GIRO"
+            variante_modo = "warn"
+            piso_ref = s1 if (s1 and abs(px - s1) <= 1.5 * atr) else min(px, max(0.05, banda_roja))
+            z_baja = round(max(0.05, min(piso_ref, px) - 0.25 * atr), 2)
+            z_alta = round(max(z_baja + 0.05, max(piso_ref, px) + 0.15 * atr), 2)
+            ent = round(cierre_1d, 2)
+            sl = round(max(0.05, min(swing_low_10 - 0.20 * atr, z_baja - 0.55 * atr, ent - atr)), 2)
+            origen = "Ya en Zona Roja (-1.5σ) · Falta vela diaria verde"
+        else:
+            en_zona_ahora = False
+            etiqueta_modo = "POSIBLE ENTRADA · ZONA ROJA"
+            variante_modo = "warn"
+            s1_valido = s1 if (s1 and px * 0.80 <= s1 <= px * 0.992) else None
+            br_valida = banda_roja if (0.05 < banda_roja <= px * 0.992) else None
+
+            if s1_valido and br_valida and abs(s1_valido - br_valida) <= 1.8 * atr:
+                z_baja_raw = min(s1_valido, br_valida) - 0.15 * atr
+                z_alta_raw = max(s1_valido, br_valida) + 0.20 * atr
+                if (z_alta_raw - z_baja_raw) > 1.2 * atr:
+                    mid = 0.5 * (s1_valido + br_valida)
+                    z_baja_raw, z_alta_raw = mid - 0.5 * atr, mid + 0.5 * atr
+                z_baja = round(max(0.05, z_baja_raw), 2)
+                z_alta = round(min(px * 0.995, max(z_baja + 0.05, z_alta_raw)), 2)
+                ent = round(min(px * 0.992, 0.60 * z_alta + 0.40 * z_baja), 2)
+                origen = "Confluencia Piso S1 + Banda -1.5σ"
+            elif s1_valido and (not br_valida or s1_valido >= br_valida * 0.92):
+                z_baja = round(max(0.05, s1_valido - 0.15 * atr), 2)
+                z_alta = round(min(px * 0.995, max(z_baja + 0.05, s1_valido + 0.45 * atr)), 2)
+                ent = round(min(px * 0.992, s1_valido + 0.20 * atr), 2)
+                origen = "Piso histórico pendiente (S1)"
+            elif br_valida:
+                ent = round(max(0.05, min(px * 0.992, br_valida + 0.15 * atr)), 2)
+                z_baja = round(max(0.05, br_valida - 0.35 * atr), 2)
+                z_alta = round(min(px * 0.995, max(z_baja + 0.05, ent + 0.20 * atr)), 2)
+                origen = "Banda estadística de descuento (-1.5σ)"
+            else:
+                ent = round(max(0.05, px - 1.35 * atr), 2)
+                z_baja = round(max(0.05, ent - 0.40 * atr), 2)
+                z_alta = round(min(px * 0.995, ent + 0.20 * atr), 2)
+                origen = "Zona de soporte por volatilidad (ATR)"
+
+            sl = round(max(0.05, min(z_baja - 0.65 * atr, ent - 1.05 * atr)), 2)
+
+    if sl >= ent:
+        sl = round(max(0.01, ent * 0.96), 2)
+
+    riesgo_u = round(max(0.05, ent - sl), 2)
+    tp1_2r = round(ent + 2.0 * riesgo_u, 2)
+    tp2_3r = round(ent + 3.0 * riesgo_u, 2)
+    dist_ent_pct = round(((ent - px) / px) * 100.0, 2) if px > 0 else 0.0
+    dist_sl_pct = round((riesgo_u / ent) * 100.0, 2) if ent > 0 else 0.0
+
+    r1_sobre_ent: Optional[float] = None
+    for niv_r in resistencias:
+        if float(niv_r["precio"]) > ent + 0.25 * riesgo_u:
+            r1_sobre_ent = round(float(niv_r["precio"]), 2)
+            break
+    if r1_sobre_ent is None and px > ent + 1.2 * riesgo_u:
+        max_20d = float(highs_s.tail(20).max())
+        if max_20d > ent + 0.5 * riesgo_u:
+            r1_sobre_ent = round(max_20d, 2)
+
+    obj_verde = r1_sobre_ent if r1_sobre_ent is not None else round(max(banda_verde, tp1_2r), 2)
+    rec_verde_r = round((obj_verde - ent) / riesgo_u, 2) if riesgo_u > 0 else 0.0
+    techo_alerta = bool(r1 is not None and r1 > ent and ((r1 - ent) / riesgo_u) < 1.50)
+
+    return {
+        "disponible": True,
+        "es_proyectado": es_proyectado,
+        "en_zona_ahora": en_zona_ahora,
+        "etiqueta_modo": etiqueta_modo,
+        "variante_modo": variante_modo,
+        "origen_zona": origen,
+        "entrada_plan": ent,
+        "zona_baja": min(z_baja, ent),
+        "zona_alta": max(z_alta, ent),
+        "dist_entrada_pct": dist_ent_pct,
+        "stop_plan": sl,
+        "dist_stop_plan_pct": dist_sl_pct,
+        "riesgo_unit": riesgo_u,
+        "tp1_plan_2r": tp1_2r,
+        "tp2_plan_3r": tp2_3r,
+        "zona_verde_r1": r1_sobre_ent,
+        "objetivo_verde": obj_verde,
+        "recorrido_verde_r": rec_verde_r,
+        "techo_cercano_alerta": techo_alerta,
+        "atr_14": round(atr, 2),
+        "niveles_sr": niveles_sr,
+    }
+
+
+def _aplicar_plan_boleta_callback(
+    tk: str,
+    entry_val: float,
+    stop_val: float,
+    tp1_val: float,
+    tp2_val: float,
+    activar_heatmap: bool = True,
+) -> None:
+    """Carga en un clic la Posible Entrada HeatMap (o restaura el cierre 1D) antes de instanciar widgets."""
+    st.session_state[f"entry_{tk}"] = round(float(entry_val), 2)
+    st.session_state[f"stop_{tk}"] = round(float(stop_val), 2)
+    st.session_state[f"tp_{tk}_tp1"] = round(float(tp1_val), 2)
+    st.session_state[f"tp_{tk}_tp2"] = round(float(tp2_val), 2)
+    st.session_state[f"tipo_ord_{tk}"] = "Limit (Precio exacto)"
+    if activar_heatmap:
+        st.session_state["sr_horizontales_activo"] = True
+        st.session_state["tog_sr_analisis"] = True
+
+
+def render_panel_heatmap_estacion02(
+    tk: str,
+    plan_hm: Dict[str, Any],
+    cierre_1d: float,
+    stop_sug_1d: float,
+    tp1_sug_1d: float,
+    tp2_sug_1d: float,
+    entry_actual_input: float,
+) -> None:
+    """
+    Muestra en 02 · Análisis y Ejecución el plan de Zonas HeatMap (Posible Entrada, Stop bajo
+    Zona Roja y 1.ª Zona Verde) junto con el botón de 1 clic para simularlo en la boleta.
+    """
+    if not plan_hm.get("disponible"):
+        return
+
+    ent_p = float(plan_hm["entrada_plan"])
+    sl_p = float(plan_hm["stop_plan"])
+    tp1_p = float(plan_hm["tp1_plan_2r"])
+    tp2_p = float(plan_hm["tp2_plan_3r"])
+    z_b = float(plan_hm["zona_baja"])
+    z_a = float(plan_hm["zona_alta"])
+    dist_p = float(plan_hm["dist_entrada_pct"])
+    obj_v = float(plan_hm["objetivo_verde"])
+    rec_v = float(plan_hm["recorrido_verde_r"])
+    pill_hm = badge_html(html.escape(str(plan_hm["etiqueta_modo"])), str(plan_hm["variante_modo"]))
+
+    if not plan_hm.get("es_proyectado"):
+        if plan_hm.get("techo_cercano_alerta") and plan_hm.get("zona_verde_r1"):
+            r1_px = float(plan_hm["zona_verde_r1"])
+            msg_ruta = (
+                f"Atención: existe una 1.ª Zona Verde histórica (R1 ${r1_px:,.2f} · +{rec_v:.2f}R) "
+                "antes de alcanzar TP1 (+2.0R). Vigila ruptura con volumen."
+            )
+            borde_c = "#F59E0B"
+        else:
+            msg_ruta = (
+                f"Ruta despejada de techos históricos inmediatos hacia TP1 (+2.0R). "
+                f"1.ª Zona Verde institucional proyectada en ${obj_v:,.2f} (+{rec_v:.2f}R)."
+            )
+            borde_c = "#26A69A"
+
+        md_html(
+            f'<div style="background:#101723;border:1px solid #243146;border-left:4px solid {borde_c};border-radius:10px;padding:10px 14px;margin:0 0 12px 0;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;font-size:12.5px;">'
+            f'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">'
+            f'<span style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#34D399;font-weight:700;">Mapa HeatMap 1D</span>'
+            f'{pill_hm}'
+            f'<span style="color:#CBD5E1;">{html.escape(msg_ruta)}</span>'
+            f'</div>'
+            f'<span class="mono" style="color:#8B949E;font-size:12px;">Soporte zona: ${z_b:,.2f}–${z_a:,.2f}</span>'
+            f'</div>'
+        )
+        return
+
+    plan_cargado = abs(entry_actual_input - ent_p) <= 0.03 and abs(ent_p - cierre_1d) > 0.05
+    borde_c = "#38BDF8" if str(plan_hm["variante_modo"]) == "info" else "#F59E0B"
+    dist_txt = "en zona actual" if abs(dist_p) < 0.25 else f"{dist_p:+.2f}% vs. actual"
+
+    c_hm_info, c_hm_btn = st.columns([2.85, 1.15])
+    with c_hm_info:
+        md_html(
+            f'<div style="background:#101723;border:1px solid #27344B;border-left:4px solid {borde_c};border-radius:10px;padding:10px 14px;margin-bottom:8px;">'
+            f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:5px;">'
+            f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">'
+            f'<span style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#FBBF24;font-weight:700;">Mapa HeatMap · ¿Dónde esperar al precio?</span>'
+            f'{pill_hm}'
+            f'</div>'
+            f'<span style="font-size:11.5px;color:#94A3B8;">{html.escape(str(plan_hm["origen_zona"]))}</span>'
+            f'</div>'
+            f'<div style="display:flex;flex-wrap:wrap;gap:14px;font-size:12.5px;color:#CBD5E1;">'
+            f'<span>Posible Entrada: <b class="mono" style="color:#FDE68A;">${ent_p:,.2f}</b> <span class="mono" style="color:#94A3B8;">({dist_txt} · franja ${z_b:,.2f}–${z_a:,.2f})</span></span>'
+            f'<span>Stop bajo zona: <b class="mono" style="color:#FCA5A5;">${sl_p:,.2f}</b> <span class="mono" style="color:#94A3B8;">(-{float(plan_hm["dist_stop_plan_pct"]):.2f}%)</span></span>'
+            f'<span>TP1 (+2R): <b class="mono" style="color:#6EE7B7;">${tp1_p:,.2f}</b></span>'
+            f'<span>1.ª Zona Verde: <b class="mono" style="color:#34D399;">${obj_v:,.2f}</b> <span class="mono" style="color:#94A3B8;">(+{rec_v:.2f}R)</span></span>'
+            f'</div>'
+            f'</div>'
+        )
+    with c_hm_btn:
+        md_html("<div style='margin-top:6px;'></div>")
+        if not plan_cargado and abs(ent_p - cierre_1d) > 0.05:
+            st.button(
+                f"Cargar Posible Entrada (${ent_p:,.2f})",
+                key=f"btn_load_hm_{tk}",
+                type="secondary",
+                use_container_width=True,
+                on_click=_aplicar_plan_boleta_callback,
+                args=(tk, ent_p, sl_p, tp1_p, tp2_p, True),
+                help="Copia este nivel de espera, su Stop bajo la zona y TP1 (+2R) en la boleta para simularlo en Monte Carlo.",
+            )
+        elif abs(entry_actual_input - cierre_1d) > 0.05:
+            st.button(
+                f"Restaurar Cierre 1D (${cierre_1d:,.2f})",
+                key=f"btn_reset_1d_{tk}",
+                type="secondary",
+                use_container_width=True,
+                on_click=_aplicar_plan_boleta_callback,
+                args=(tk, cierre_1d, stop_sug_1d, tp1_sug_1d, tp2_sug_1d, False),
+                help="Devuelve la boleta a los niveles del último cierre diario.",
+            )
+
 def construir_grafico_1d(
     ticker: str,
     df_1d: pd.DataFrame,
@@ -2828,6 +3237,7 @@ def construir_grafico_1d(
     mostrar_senales: bool = True,
     mostrar_earnings: bool = True,
     info_earnings: Optional[Dict[str, Any]] = None,
+    plan_heatmap: Optional[Dict[str, Any]] = None,
 ) -> go.Figure:
     """
     Gráfico diario 1D estilo terminal institucional (TradingView):
@@ -2923,7 +3333,15 @@ def construir_grafico_1d(
         for lst_sr in (datos_sr.get("resistencias", []), datos_sr.get("soportes", [])):
             for niv in lst_sr:
                 y_vals.append(float(niv["precio"]))
+   
+    atr_ult = float(atr_serie.iloc[-1]) if not atr_serie.empty else (px_ref_sr * 0.02)
+    esp_banda_sr = max(0.05, min(0.45 * atr_ult, px_ref_sr * 0.011))
 
+    if mostrar_sr and plan_heatmap and plan_heatmap.get("disponible") and plan_heatmap.get("es_proyectado"):
+        for v_hm in (plan_heatmap.get("zona_baja"), plan_heatmap.get("zona_alta"), plan_heatmap.get("entrada_plan")):
+            if v_hm is not None and float(v_hm) > 0:
+                y_vals.append(float(v_hm))
+                
     if y_vals:
         y_raw_min = min(y_vals)
         y_raw_max = max(y_vals)
@@ -3102,11 +3520,11 @@ def construir_grafico_1d(
 
     pildoras_derecha: List[Dict[str, Any]] = []
 
-    # ---- CAPA NIVELES HORIZONTALES S/R ----
+    # ---- CAPA ZONAS HEATMAP (FRANJAS ROJAS DE DEMANDA / VERDES DE OBJETIVO + POS. ENT) ----
     if mostrar_sr and not df_ind.empty:
         for es_res, clave_sr, nom_leyenda, grp_leyenda, color_ln, bg_pill, pref_lbl in [
-            (True, "resistencias", "Techos Pendientes (R)", "sr_res", "#34D399", "#0F2E22", "R"),
-            (False, "soportes", "Pisos Pendientes (S)", "sr_sup", "#F87171", "#31161B", "S"),
+            (True, "resistencias", "Zonas Verdes (Obj. R)", "sr_res", "#34D399", "#0F2E22", "R"),
+            (False, "soportes", "Zonas Rojas (Pisos S)", "sr_sup", "#F87171", "#31161B", "S"),
         ]:
             lista_niv = datos_sr.get(clave_sr, [])
             for idx_n, niv in enumerate(lista_niv):
@@ -3122,7 +3540,27 @@ def construir_grafico_1d(
 
                 etiqueta_id = f"{pref_lbl}{idx_n + 1}"
                 suf_toq = f" · {toques} toques" if toques > 1 else ""
-                tipo_lbl = "Techo" if es_res else "Piso"
+                tipo_lbl = "Zona Verde" if es_res else "Zona Roja"
+
+                if idx_n < 2:
+                    if es_res:
+                        y0_b, y1_b = px_niv - esp_banda_sr, px_niv + (0.12 * esp_banda_sr)
+                        fill_b = "rgba(16, 185, 129, 0.12)" if idx_n == 0 else "rgba(16, 185, 129, 0.06)"
+                    else:
+                        y0_b, y1_b = px_niv - (0.12 * esp_banda_sr), px_niv + esp_banda_sr
+                        fill_b = "rgba(239, 68, 68, 0.13)" if idx_n == 0 else "rgba(239, 68, 68, 0.065)"
+                    fig.add_shape(
+                        type="rect",
+                        x0=x_inicio_seg,
+                        x1=fecha_conector,
+                        y0=y0_b,
+                        y1=y1_b,
+                        fillcolor=fill_b,
+                        line_width=0,
+                        layer="below",
+                        row=1,
+                        col=1,
+                    )
 
                 fig.add_trace(
                     go.Scatter(
@@ -3176,6 +3614,54 @@ def construir_grafico_1d(
                         "fg": color_ln,
                         "conector": color_ln,
                         "grp": grp_leyenda,
+                    }
+                )
+
+        if plan_heatmap and plan_heatmap.get("disponible") and plan_heatmap.get("es_proyectado"):
+            pos_ent = float(plan_heatmap["entrada_plan"])
+            zb_hm = float(plan_heatmap["zona_baja"])
+            za_hm = float(plan_heatmap["zona_alta"])
+            x_caja_ini = df_ind.index[-min(len(df_ind), 28)]
+            fig.add_shape(
+                type="rect",
+                x0=x_caja_ini,
+                x1=fecha_conector,
+                y0=zb_hm,
+                y1=za_hm,
+                fillcolor="rgba(245, 158, 11, 0.16)",
+                line=dict(color="rgba(251, 191, 36, 0.72)", width=1.1, dash="dot"),
+                layer="below",
+                row=1,
+                col=1,
+            )
+            if entry_ref is None or abs(pos_ent - float(entry_ref)) >= max(0.05, px_ref_sr * 0.003):
+                dist_pos_pct = float(plan_heatmap.get("dist_entrada_pct", 0.0))
+                fig.add_trace(
+                    go.Scatter(
+                        x=[x_caja_ini, fecha_conector],
+                        y=[pos_ent, pos_ent],
+                        mode="lines",
+                        name="Posible Entrada",
+                        legendgroup="hm_pos",
+                        showlegend=True,
+                        line=dict(color="#F59E0B", width=1.45, dash="dashdot"),
+                        hovertemplate=(
+                            f"<b>Posible Entrada HeatMap</b>: $%{{y:,.2f}} "
+                            f"({dist_pos_pct:+.2f}% · franja ${zb_hm:,.2f}–${za_hm:,.2f})<extra></extra>"
+                        ),
+                    ),
+                    row=1,
+                    col=1,
+                )
+                pildoras_derecha.append(
+                    {
+                        "y_real": pos_ent,
+                        "texto": f"<b>POS</b> · ${pos_ent:,.2f}",
+                        "bg": "#78350F",
+                        "borde": "#F59E0B",
+                        "fg": "#FEF3C7",
+                        "conector": "#F59E0B",
+                        "grp": "hm_pos",
                     }
                 )
 
@@ -4123,11 +4609,36 @@ if estacion_activa == "radar":
         ]
         df_mostrar["Stop Loss ($)"] = df_mostrar["Stop Sugerido ($)"]
 
+        pos_ent_col: List[float] = []
+        dist_zona_col: List[float] = []
+        for _, fila_hm in df_mostrar.iterrows():
+            tk_hm = str(fila_hm["Ticker"]).upper()
+            px_hm = float(fila_hm["Precio Actual ($)"])
+            pri_hm = int(fila_hm["Prioridad"])
+            sl_hm = float(fila_hm["Stop Sugerido ($)"])
+            plan_r = calcular_plan_heatmap_1d(
+                df_1d=datos_1d.get(tk_hm),
+                precio_ref=px_hm,
+                prioridad=pri_hm,
+                stop_actual=sl_hm,
+            )
+            if plan_r.get("disponible"):
+                pos_ent_col.append(float(plan_r["entrada_plan"]))
+                dist_zona_col.append(float(plan_r["dist_entrada_pct"]))
+            else:
+                pos_ent_col.append(float(fila_hm["Entrada ($)"]))
+                dist_zona_col.append(0.0)
+
+        df_mostrar["Pos. Entrada ($)"] = pos_ent_col
+        df_mostrar["Dist. Zona (%)"] = dist_zona_col
+
         cols_tabla = [
             "Ticker",
             "Empresa",
             "Estado",
             "Precio Actual ($)",
+            "Pos. Entrada ($)",
+            "Dist. Zona (%)",
             "Var 1D (%)",
             "Entrada ($)",
             "Stop Loss ($)",
@@ -4140,13 +4651,12 @@ if estacion_activa == "radar":
             "Diagnóstico",
         ]
 
-        # Integración de rotación sectorial: columnas ETF y Clima Sector + filtro + priorización
         df_mostrar = enriquecer_radar_con_sectores(df_mostrar, info_sectores_radar)
-        if "ETF" in df_mostrar.columns and "Clima Sector" in df_mostrar.columns and "Sector" in cols_tabla:
-            idx_sec_col = cols_tabla.index("Sector") + 1
+        if "ETF" in df_mostrar.columns and "Clima Sector" in df_mostrar.columns and "Estado" in cols_tabla:
+            idx_est_col = cols_tabla.index("Estado") + 1
             for col_extra in ("Clima Sector", "ETF"):
                 if col_extra not in cols_tabla:
-                    cols_tabla.insert(idx_sec_col, col_extra)
+                    cols_tabla.insert(idx_est_col, col_extra)
 
         fuente_px_txt = (
             "Cotización en vivo Alpaca IEX (refresco 60s)"
@@ -4175,9 +4685,13 @@ if estacion_activa == "radar":
                     "Ticker": st.column_config.TextColumn("Ticker", width="small"),
                     "Empresa": st.column_config.TextColumn("Empresa", width="medium"),
                     "Estado": st.column_config.TextColumn("Estado", width="medium"),
+                    "ETF": st.column_config.TextColumn("ETF", width="small"),
+                    "Clima Sector": st.column_config.TextColumn("Clima Sector", width="medium"),
                     "Precio Actual ($)": st.column_config.NumberColumn("Precio Actual", format="$%.2f"),
+                    "Pos. Entrada ($)": st.column_config.NumberColumn("Pos. Entrada", format="$%.2f"),
+                    "Dist. Zona (%)": st.column_config.NumberColumn("Dist. Zona", format="%+.2f%%"),
                     "Var 1D (%)": st.column_config.NumberColumn("Var 1D", format="%+.2f%%"),
-                    "Entrada ($)": st.column_config.NumberColumn("Entrada 1D", format="$%.2f"),
+                    "Entrada ($)": st.column_config.NumberColumn("Cierre 1D", format="$%.2f"),
                     "Stop Loss ($)": st.column_config.NumberColumn("Stop Loss", format="$%.2f"),
                     "TP1 2R ($)": st.column_config.NumberColumn("TP1 (2R)", format="$%.2f"),
                     "TP2 3R ($)": st.column_config.NumberColumn("TP2 (3R)", format="$%.2f"),
@@ -4185,12 +4699,9 @@ if estacion_activa == "radar":
                     "RSI 14": st.column_config.NumberColumn("RSI", format="%.1f"),
                     "Z-Score": st.column_config.NumberColumn("Z-Score", format="%+.2f"),
                     "Sector": st.column_config.TextColumn("Sector", width="medium"),
-                    "ETF": st.column_config.TextColumn("ETF", width="small"),
-                    "Clima Sector": st.column_config.TextColumn("Clima Sector", width="medium"),
                     "Diagnóstico": st.column_config.TextColumn("Diagnóstico", width="large"),
                 },
             )
-
         # Cuadro explicativo institucional de las 5 señales del Semáforo 1D
         render_cuadro_explicativo_senales_html(df_radar=df_radar, mercado_abierto=mercado_abierto)
 
@@ -4339,6 +4850,23 @@ elif estacion_activa == "analisis":
         )
 
         # Auditoría Earnings independiente del interruptor visual del gráfico
+        # Mapa HeatMap 1D: Posible Entrada proyectada + 1.ª Zona Verde + carga en 1 clic
+        plan_hm_b = calcular_plan_heatmap_1d(
+            df_1d=df_b,
+            precio_ref=px_actual_b if mercado_abierto else cierre_1d_b,
+            prioridad=int(fila_b["Prioridad"]),
+            stop_actual=float(fila_b["Stop Sugerido ($)"]),
+        )
+        render_panel_heatmap_estacion02(
+            tk=tk_boleta,
+            plan_hm=plan_hm_b,
+            cierre_1d=cierre_1d_b,
+            stop_sug_1d=float(fila_b["Stop Sugerido ($)"]),
+            tp1_sug_1d=float(fila_b["TP1 2R ($)"]),
+            tp2_sug_1d=float(fila_b["TP2 3R ($)"]),
+            entry_actual_input=entry_in,
+        )
+        
         info_earn_auditoria = obtener_proximo_earnings(tk_boleta, horizonte_dias=horizonte_tm)
 
         # Sello Fundamental (4 Checks de John): ¿Rebaja de precio o deterioro del negocio?
@@ -4397,6 +4925,7 @@ elif estacion_activa == "analisis":
                 mostrar_senales=cfg_g_b["mostrar_senales"],
                 mostrar_earnings=cfg_g_b["mostrar_earnings"],
                 info_earnings=info_earn_b,
+                plan_heatmap=plan_hm_b if cfg_g_b["mostrar_sr"] else None,
             )
             st.plotly_chart(fig_prep, use_container_width=True)
         huella_tm = (
@@ -4529,6 +5058,13 @@ elif estacion_activa == "analisis":
             es_orden_limit=es_orden_limit,
             mercado_abierto=mercado_abierto,
             salud_negocio=info_salud_b,
+            contexto_gatillo={
+                "prioridad": int(fila_b["Prioridad"]),
+                "estado_corto": est_boleta_corto,
+                "cierre_1d": cierre_1d_b,
+                "entry_in": entry_in,
+                "pos_entrada": float(plan_hm_b.get("entrada_plan", cierre_1d_b)),
+            },
         )
 
         # Validar negociabilidad en Alpaca si es un activo buscado manualmente fuera del Swingfolio 30
