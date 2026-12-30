@@ -2886,8 +2886,9 @@ def calcular_plan_heatmap_1d(
     stop_actual: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
-    Combina pivotes estructurales pendientes (R1-R3 / S1-S3), medias EMA 21/50 y
-    bandas de regresión (±1.5σ) para estimar Posible Entrada, Stop bajo zona y 1.ª Zona Verde.
+    Combina pivotes estructurales pendientes (R1-R3 / S1-S3), medias EMA 8/21/50 y
+    bandas de regresión (±1.5σ) para construir el Mapa HeatMap tanto en activos con
+    SEÑAL ACTIVA (Zona Activa + Retesteo) como sin señal hoy (Posible Entrada).
     """
     vacio: Dict[str, Any] = {
         "disponible": False,
@@ -2897,6 +2898,7 @@ def calcular_plan_heatmap_1d(
         "variante_modo": "neutral",
         "origen_zona": "Historial insuficiente",
         "entrada_plan": 0.0,
+        "entrada_retesteo": 0.0,
         "zona_baja": 0.0,
         "zona_alta": 0.0,
         "dist_entrada_pct": 0.0,
@@ -2907,8 +2909,10 @@ def calcular_plan_heatmap_1d(
         "tp2_plan_3r": 0.0,
         "zona_verde_r1": None,
         "objetivo_verde": 0.0,
+        "origen_verde": "Banda +1.5σ",
         "recorrido_verde_r": 0.0,
         "techo_cercano_alerta": False,
+        "piso_respaldo": None,
         "atr_14": 0.0,
         "niveles_sr": {"resistencias": [], "soportes": []},
     }
@@ -2924,6 +2928,7 @@ def calcular_plan_heatmap_1d(
     cierre_1d = float(closes_s.iloc[-1])
     px = float(precio_ref) if (precio_ref and precio_ref > 0) else cierre_1d
 
+    ema8 = float(closes_s.ewm(span=8, adjust=False).mean().iloc[-1])
     ema21 = float(closes_s.ewm(span=21, adjust=False).mean().iloc[-1])
     ema50 = float(closes_s.ewm(span=50, adjust=False).mean().iloc[-1])
     prev_c = closes_s.shift(1)
@@ -2938,6 +2943,7 @@ def calcular_plan_heatmap_1d(
     atr_raw = float(tr.rolling(14, min_periods=1).mean().iloc[-1])
     atr = atr_raw if (np.isfinite(atr_raw) and atr_raw > 0) else (px * 0.02)
     swing_low_10 = float(lows_s.tail(10).min())
+    swing_low_15 = float(lows_s.tail(15).min())
 
     win = closes_s.tail(100).to_numpy(dtype=float)
     if len(win) >= 20:
@@ -2963,20 +2969,43 @@ def calcular_plan_heatmap_1d(
     r1 = float(resistencias[0]["precio"]) if resistencias else None
 
     pri = int(prioridad)
+    ent_retest = 0.0
+
     if pri <= 3:
         es_proyectado = False
         en_zona_ahora = True
         etiqueta_modo = "ZONA ACTIVA HOY"
         variante_modo = "pass"
         ent = round(cierre_1d, 2)
-        piso_cerca = s1 if (s1 and abs(ent - s1) <= 1.5 * atr) else (ent - 0.45 * atr)
-        z_baja = round(max(0.05, min(piso_cerca, ent - 0.20 * atr)), 2)
-        z_alta = round(ent, 2)
+
+        candidatos_apoyo: List[float] = []
+        if pri in (1, 2):
+            for m_ref in (ema8, ema21):
+                if ent - 1.6 * atr <= m_ref <= ent:
+                    candidatos_apoyo.append(m_ref)
+        if s1 and (ent - 1.6 * atr <= s1 <= ent):
+            candidatos_apoyo.append(s1)
+        if banda_roja > 0 and (ent - 1.6 * atr <= banda_roja <= ent):
+            candidatos_apoyo.append(banda_roja)
+
+        apoyo_base = min(candidatos_apoyo) if candidatos_apoyo else (ent - 0.55 * atr)
+        z_baja = round(max(0.05, min(apoyo_base, ent - 0.30 * atr)), 2)
+        z_alta = round(max(ent, px) + 0.12 * atr, 2)
+
         if stop_actual and 0 < stop_actual < ent:
             sl = round(float(stop_actual), 2)
         else:
             sl = round(max(0.05, min(swing_low_10 - 0.20 * atr, ent - atr)), 2)
-        origen = "Gatillo diario 1D confirmado"
+
+        ent_retest_cand = round(0.50 * z_baja + 0.50 * ent, 2)
+        ent_retest = ent_retest_cand if ent_retest_cand > (sl + 0.35 * atr) else ent
+
+        if pri == 1:
+            origen = "Doble confirmación 1D (Cruce EMAs + Giro en Zona Roja)"
+        elif pri == 2:
+            origen = "Ruptura confirmada al cierre sobre EMA 8 / 21 / 50"
+        else:
+            origen = "Rebote confirmado desde Zona Roja (-1.5σ)"
 
     elif pri in (5, 6):
         es_proyectado = True
@@ -3004,6 +3033,7 @@ def calcular_plan_heatmap_1d(
         if s1 and s1 < ent and (ent - s1) <= 2.2 * atr:
             sl_cand = min(sl_cand, s1 - 0.25 * atr)
         sl = round(max(0.05, sl_cand), 2)
+        ent_retest = ent
 
     else:
         es_proyectado = True
@@ -3051,6 +3081,7 @@ def calcular_plan_heatmap_1d(
                 origen = "Zona de soporte por volatilidad (ATR)"
 
             sl = round(max(0.05, min(z_baja - 0.65 * atr, ent - 1.05 * atr)), 2)
+        ent_retest = ent
 
     if sl >= ent:
         sl = round(max(0.01, ent * 0.96), 2)
@@ -3071,9 +3102,19 @@ def calcular_plan_heatmap_1d(
         if max_20d > ent + 0.5 * riesgo_u:
             r1_sobre_ent = round(max_20d, 2)
 
-    obj_verde = r1_sobre_ent if r1_sobre_ent is not None else round(max(banda_verde, tp1_2r), 2)
+    if r1_sobre_ent is not None:
+        obj_verde = r1_sobre_ent
+        origen_verde = "Techo R1"
+    elif banda_verde > ent + 0.6 * riesgo_u:
+        obj_verde = round(banda_verde, 2)
+        origen_verde = "Banda +1.5σ"
+    else:
+        obj_verde = round(ent + 2.5 * riesgo_u, 2)
+        origen_verde = "Expansión +2.5R"
+
     rec_verde_r = round((obj_verde - ent) / riesgo_u, 2) if riesgo_u > 0 else 0.0
     techo_alerta = bool(r1 is not None and r1 > ent and ((r1 - ent) / riesgo_u) < 1.50)
+    piso_respaldo = round(swing_low_15, 2) if (not soportes and swing_low_15 < px) else None
 
     return {
         "disponible": True,
@@ -3083,6 +3124,7 @@ def calcular_plan_heatmap_1d(
         "variante_modo": variante_modo,
         "origen_zona": origen,
         "entrada_plan": ent,
+        "entrada_retesteo": ent_retest,
         "zona_baja": min(z_baja, ent),
         "zona_alta": max(z_alta, ent),
         "dist_entrada_pct": dist_ent_pct,
@@ -3093,8 +3135,10 @@ def calcular_plan_heatmap_1d(
         "tp2_plan_3r": tp2_3r,
         "zona_verde_r1": r1_sobre_ent,
         "objetivo_verde": obj_verde,
+        "origen_verde": origen_verde,
         "recorrido_verde_r": rec_verde_r,
         "techo_cercano_alerta": techo_alerta,
+        "piso_respaldo": piso_respaldo,
         "atr_14": round(atr, 2),
         "niveles_sr": niveles_sr,
     }
@@ -3108,7 +3152,7 @@ def _aplicar_plan_boleta_callback(
     tp2_val: float,
     activar_heatmap: bool = True,
 ) -> None:
-    """Carga en un clic la Posible Entrada HeatMap (o restaura el cierre 1D) antes de instanciar widgets."""
+    """Carga en un clic la entrada HeatMap / Retesteo (o restaura el cierre 1D) antes de instanciar widgets."""
     st.session_state[f"entry_{tk}"] = round(float(entry_val), 2)
     st.session_state[f"stop_{tk}"] = round(float(stop_val), 2)
     st.session_state[f"tp_{tk}_tp1"] = round(float(tp1_val), 2)
@@ -3129,13 +3173,14 @@ def render_panel_heatmap_estacion02(
     entry_actual_input: float,
 ) -> None:
     """
-    Muestra en 02 · Análisis y Ejecución el plan de Zonas HeatMap (Posible Entrada, Stop bajo
-    Zona Roja y 1.ª Zona Verde) junto con el botón de 1 clic para simularlo en la boleta.
+    Muestra en 02 · Análisis y Ejecución la tarjeta completa del Mapa HeatMap
+    tanto en SEÑAL ACTIVA como en activos sin gatillo hoy, con su botón de ajuste en 1 clic.
     """
     if not plan_hm.get("disponible"):
         return
 
     ent_p = float(plan_hm["entrada_plan"])
+    ent_ret = float(plan_hm.get("entrada_retesteo", ent_p))
     sl_p = float(plan_hm["stop_plan"])
     tp1_p = float(plan_hm["tp1_plan_2r"])
     tp2_p = float(plan_hm["tp2_plan_3r"])
@@ -3143,34 +3188,68 @@ def render_panel_heatmap_estacion02(
     z_a = float(plan_hm["zona_alta"])
     dist_p = float(plan_hm["dist_entrada_pct"])
     obj_v = float(plan_hm["objetivo_verde"])
+    orig_v = str(plan_hm.get("origen_verde", "Zona Verde"))
     rec_v = float(plan_hm["recorrido_verde_r"])
     pill_hm = badge_html(html.escape(str(plan_hm["etiqueta_modo"])), str(plan_hm["variante_modo"]))
 
     if not plan_hm.get("es_proyectado"):
+        tiene_retesteo = (ent_p - ent_ret) >= max(0.15, ent_p * 0.0035) and ent_ret > sl_p
+        riesgo_ret = max(0.05, round(ent_ret - sl_p, 2))
+        tp1_ret = round(ent_ret + 2.0 * riesgo_ret, 2)
+        tp2_ret = round(ent_ret + 3.0 * riesgo_ret, 2)
+        retesteo_cargado = tiene_retesteo and abs(entry_actual_input - ent_ret) <= 0.03
+
         if plan_hm.get("techo_cercano_alerta") and plan_hm.get("zona_verde_r1"):
             r1_px = float(plan_hm["zona_verde_r1"])
-            msg_ruta = (
-                f"Atención: existe una 1.ª Zona Verde histórica (R1 ${r1_px:,.2f} · +{rec_v:.2f}R) "
-                "antes de alcanzar TP1 (+2.0R). Vigila ruptura con volumen."
-            )
+            nota_ruta = f" · ⚠ Techo R1 cercano (${r1_px:,.2f} · +{rec_v:.2f}R antes de TP1)"
             borde_c = "#F59E0B"
         else:
-            msg_ruta = (
-                f"Ruta despejada de techos históricos inmediatos hacia TP1 (+2.0R). "
-                f"1.ª Zona Verde institucional proyectada en ${obj_v:,.2f} (+{rec_v:.2f}R)."
-            )
+            nota_ruta = " · Ruta despejada hacia TP1"
             borde_c = "#26A69A"
 
-        md_html(
-            f'<div style="background:#101723;border:1px solid #243146;border-left:4px solid {borde_c};border-radius:10px;padding:10px 14px;margin:0 0 12px 0;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;font-size:12.5px;">'
-            f'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">'
-            f'<span style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#34D399;font-weight:700;">Mapa HeatMap 1D</span>'
-            f'{pill_hm}'
-            f'<span style="color:#CBD5E1;">{html.escape(msg_ruta)}</span>'
-            f'</div>'
-            f'<span class="mono" style="color:#8B949E;font-size:12px;">Soporte zona: ${z_b:,.2f}–${z_a:,.2f}</span>'
-            f'</div>'
-        )
+        txt_retest = f" · retesteo ${ent_ret:,.2f}" if tiene_retesteo else ""
+
+        c_hm_info, c_hm_btn = st.columns([2.85, 1.15])
+        with c_hm_info:
+            md_html(
+                f'<div style="background:#101723;border:1px solid #243146;border-left:4px solid {borde_c};border-radius:10px;padding:10px 14px;margin-bottom:8px;">'
+                f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:5px;">'
+                f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">'
+                f'<span style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#34D399;font-weight:700;">Mapa HeatMap · Zona de Entrada Activa</span>'
+                f'{pill_hm}'
+                f'</div>'
+                f'<span style="font-size:11.5px;color:#94A3B8;">{html.escape(str(plan_hm["origen_zona"]) + nota_ruta)}</span>'
+                f'</div>'
+                f'<div style="display:flex;flex-wrap:wrap;gap:14px;font-size:12.5px;color:#CBD5E1;">'
+                f'<span>Entrada Activa: <b class="mono" style="color:#6EE7B7;">${ent_p:,.2f}</b> <span class="mono" style="color:#94A3B8;">(franja ${z_b:,.2f}–${z_a:,.2f}{txt_retest})</span></span>'
+                f'<span>Stop bajo zona: <b class="mono" style="color:#FCA5A5;">${sl_p:,.2f}</b> <span class="mono" style="color:#94A3B8;">(-{float(plan_hm["dist_stop_plan_pct"]):.2f}%)</span></span>'
+                f'<span>TP1 (+2R): <b class="mono" style="color:#6EE7B7;">${tp1_p:,.2f}</b></span>'
+                f'<span>1.ª Zona Verde: <b class="mono" style="color:#34D399;">${obj_v:,.2f}</b> <span class="mono" style="color:#94A3B8;">(+{rec_v:.2f}R · {html.escape(orig_v)})</span></span>'
+                f'</div>'
+                f'</div>'
+            )
+        with c_hm_btn:
+            md_html("<div style='margin-top:6px;'></div>")
+            if tiene_retesteo and not retesteo_cargado and abs(entry_actual_input - cierre_1d) <= 0.05:
+                st.button(
+                    f"Probar Retesteo (${ent_ret:,.2f})",
+                    key=f"btn_retest_hm_{tk}",
+                    type="secondary",
+                    use_container_width=True,
+                    on_click=_aplicar_plan_boleta_callback,
+                    args=(tk, ent_ret, sl_p, tp1_ret, tp2_ret, True),
+                    help="Simula una orden Buy Limit en la mitad de la franja activa de soporte para mejorar el precio de entrada.",
+                )
+            elif abs(entry_actual_input - cierre_1d) > 0.05:
+                st.button(
+                    f"Restaurar Cierre 1D (${cierre_1d:,.2f})",
+                    key=f"btn_reset_1d_{tk}",
+                    type="secondary",
+                    use_container_width=True,
+                    on_click=_aplicar_plan_boleta_callback,
+                    args=(tk, cierre_1d, stop_sug_1d, tp1_sug_1d, tp2_sug_1d, True),
+                    help="Devuelve la boleta a los niveles del último cierre diario.",
+                )
         return
 
     plan_cargado = abs(entry_actual_input - ent_p) <= 0.03 and abs(ent_p - cierre_1d) > 0.05
@@ -3192,7 +3271,7 @@ def render_panel_heatmap_estacion02(
             f'<span>Posible Entrada: <b class="mono" style="color:#FDE68A;">${ent_p:,.2f}</b> <span class="mono" style="color:#94A3B8;">({dist_txt} · franja ${z_b:,.2f}–${z_a:,.2f})</span></span>'
             f'<span>Stop bajo zona: <b class="mono" style="color:#FCA5A5;">${sl_p:,.2f}</b> <span class="mono" style="color:#94A3B8;">(-{float(plan_hm["dist_stop_plan_pct"]):.2f}%)</span></span>'
             f'<span>TP1 (+2R): <b class="mono" style="color:#6EE7B7;">${tp1_p:,.2f}</b></span>'
-            f'<span>1.ª Zona Verde: <b class="mono" style="color:#34D399;">${obj_v:,.2f}</b> <span class="mono" style="color:#94A3B8;">(+{rec_v:.2f}R)</span></span>'
+            f'<span>1.ª Zona Verde: <b class="mono" style="color:#34D399;">${obj_v:,.2f}</b> <span class="mono" style="color:#94A3B8;">(+{rec_v:.2f}R · {html.escape(orig_v)})</span></span>'
             f'</div>'
             f'</div>'
         )
@@ -3215,7 +3294,7 @@ def render_panel_heatmap_estacion02(
                 type="secondary",
                 use_container_width=True,
                 on_click=_aplicar_plan_boleta_callback,
-                args=(tk, cierre_1d, stop_sug_1d, tp1_sug_1d, tp2_sug_1d, False),
+                args=(tk, cierre_1d, stop_sug_1d, tp1_sug_1d, tp2_sug_1d, True),
                 help="Devuelve la boleta a los niveles del último cierre diario.",
             )
 
@@ -3337,8 +3416,14 @@ def construir_grafico_1d(
     atr_ult = float(atr_serie.iloc[-1]) if not atr_serie.empty else (px_ref_sr * 0.02)
     esp_banda_sr = max(0.05, min(0.45 * atr_ult, px_ref_sr * 0.011))
 
-    if mostrar_sr and plan_heatmap and plan_heatmap.get("disponible") and plan_heatmap.get("es_proyectado"):
-        for v_hm in (plan_heatmap.get("zona_baja"), plan_heatmap.get("zona_alta"), plan_heatmap.get("entrada_plan")):
+    if mostrar_sr and plan_heatmap and plan_heatmap.get("disponible"):
+        for v_hm in (
+            plan_heatmap.get("zona_baja"),
+            plan_heatmap.get("zona_alta"),
+            plan_heatmap.get("entrada_plan"),
+            plan_heatmap.get("objetivo_verde") if not datos_sr.get("resistencias") else None,
+            plan_heatmap.get("piso_respaldo") if not datos_sr.get("soportes") else None,
+        ):
             if v_hm is not None and float(v_hm) > 0:
                 y_vals.append(float(v_hm))
                 
@@ -3617,53 +3702,168 @@ def construir_grafico_1d(
                     }
                 )
 
-        if plan_heatmap and plan_heatmap.get("disponible") and plan_heatmap.get("es_proyectado"):
-            pos_ent = float(plan_heatmap["entrada_plan"])
-            zb_hm = float(plan_heatmap["zona_baja"])
-            za_hm = float(plan_heatmap["zona_alta"])
+        if plan_heatmap and plan_heatmap.get("disponible"):
             x_caja_ini = df_ind.index[-min(len(df_ind), 28)]
-            fig.add_shape(
-                type="rect",
-                x0=x_caja_ini,
-                x1=fecha_conector,
-                y0=zb_hm,
-                y1=za_hm,
-                fillcolor="rgba(245, 158, 11, 0.16)",
-                line=dict(color="rgba(251, 191, 36, 0.72)", width=1.1, dash="dot"),
-                layer="below",
-                row=1,
-                col=1,
-            )
-            if entry_ref is None or abs(pos_ent - float(entry_ref)) >= max(0.05, px_ref_sr * 0.003):
-                dist_pos_pct = float(plan_heatmap.get("dist_entrada_pct", 0.0))
+
+            # Respaldo de Zona Verde superior si rompe máximos de 2 años y no hay R1 previo
+            if not datos_sr.get("resistencias") and plan_heatmap.get("objetivo_verde"):
+                zv_px = float(plan_heatmap["objetivo_verde"])
+                orig_zv = str(plan_heatmap.get("origen_verde", "Proyectada"))
+                if zv_px > px_ref_sr:
+                    fig.add_shape(
+                        type="rect",
+                        x0=x_caja_ini,
+                        x1=fecha_conector,
+                        y0=zv_px - esp_banda_sr,
+                        y1=zv_px + (0.15 * esp_banda_sr),
+                        fillcolor="rgba(16, 185, 129, 0.12)",
+                        line_width=0,
+                        layer="below",
+                        row=1,
+                        col=1,
+                    )
+                    fig.add_trace(
+                        go.Scatter(
+                            x=[x_caja_ini, fecha_conector],
+                            y=[zv_px, zv_px],
+                            mode="lines",
+                            name="Zonas Verdes (Obj. R)",
+                            legendgroup="sr_res",
+                            showlegend=True,
+                            line=dict(color="#34D399", width=1.5, dash="dash"),
+                            hovertemplate=f"1.ª Zona Verde ({orig_zv}): $%{{y:,.2f}}<extra></extra>",
+                        ),
+                        row=1,
+                        col=1,
+                    )
+                    pildoras_derecha.append(
+                        {
+                            "y_real": zv_px,
+                            "texto": f"<b>ZV</b> · ${zv_px:,.2f}",
+                            "bg": "#0F2E22",
+                            "borde": "#34D399",
+                            "fg": "#34D399",
+                            "conector": "#34D399",
+                            "grp": "sr_res",
+                        }
+                    )
+
+            # Respaldo de Zona Roja inferior si el rebote viene de un mínimo reciente (<5 velas)
+            if not datos_sr.get("soportes") and plan_heatmap.get("piso_respaldo"):
+                zr_px = float(plan_heatmap["piso_respaldo"])
+                fig.add_shape(
+                    type="rect",
+                    x0=x_caja_ini,
+                    x1=fecha_conector,
+                    y0=zr_px - (0.15 * esp_banda_sr),
+                    y1=zr_px + esp_banda_sr,
+                    fillcolor="rgba(239, 68, 68, 0.13)",
+                    line_width=0,
+                    layer="below",
+                    row=1,
+                    col=1,
+                )
                 fig.add_trace(
                     go.Scatter(
                         x=[x_caja_ini, fecha_conector],
-                        y=[pos_ent, pos_ent],
+                        y=[zr_px, zr_px],
                         mode="lines",
-                        name="Posible Entrada",
-                        legendgroup="hm_pos",
+                        name="Zonas Rojas (Pisos S)",
+                        legendgroup="sr_sup",
                         showlegend=True,
-                        line=dict(color="#F59E0B", width=1.45, dash="dashdot"),
-                        hovertemplate=(
-                            f"<b>Posible Entrada HeatMap</b>: $%{{y:,.2f}} "
-                            f"({dist_pos_pct:+.2f}% · franja ${zb_hm:,.2f}–${za_hm:,.2f})<extra></extra>"
-                        ),
+                        line=dict(color="#F87171", width=1.5, dash="dash"),
+                        hovertemplate="Zona Roja reciente (mínimo 15d): $%{y:,.2f}<extra></extra>",
                     ),
                     row=1,
                     col=1,
                 )
                 pildoras_derecha.append(
                     {
-                        "y_real": pos_ent,
-                        "texto": f"<b>POS</b> · ${pos_ent:,.2f}",
-                        "bg": "#78350F",
-                        "borde": "#F59E0B",
-                        "fg": "#FEF3C7",
-                        "conector": "#F59E0B",
-                        "grp": "hm_pos",
+                        "y_real": zr_px,
+                        "texto": f"<b>S1</b> · ${zr_px:,.2f}",
+                        "bg": "#31161B",
+                        "borde": "#F87171",
+                        "fg": "#F87171",
+                        "conector": "#F87171",
+                        "grp": "sr_sup",
                     }
                 )
+
+            # Caja HeatMap de Entrada (Ámbar si es espera futura · Esmeralda si es Señal Activa hoy)
+            pos_ent = float(plan_heatmap["entrada_plan"])
+            zb_hm = float(plan_heatmap["zona_baja"])
+            za_hm = float(plan_heatmap["zona_alta"])
+            es_proy_hm = bool(plan_heatmap.get("es_proyectado"))
+
+            fill_caja = "rgba(245, 158, 11, 0.16)" if es_proy_hm else "rgba(16, 185, 129, 0.15)"
+            borde_caja = "rgba(251, 191, 36, 0.75)" if es_proy_hm else "rgba(52, 211, 153, 0.78)"
+
+            fig.add_shape(
+                type="rect",
+                x0=x_caja_ini,
+                x1=fecha_conector,
+                y0=zb_hm,
+                y1=za_hm,
+                fillcolor=fill_caja,
+                line=dict(color=borde_caja, width=1.15, dash="dot"),
+                layer="below",
+                row=1,
+                col=1,
+            )
+
+            if es_proy_hm:
+                if entry_ref is None or abs(pos_ent - float(entry_ref)) >= max(0.05, px_ref_sr * 0.003):
+                    dist_pos_pct = float(plan_heatmap.get("dist_entrada_pct", 0.0))
+                    fig.add_trace(
+                        go.Scatter(
+                            x=[x_caja_ini, fecha_conector],
+                            y=[pos_ent, pos_ent],
+                            mode="lines",
+                            name="Posible Entrada",
+                            legendgroup="hm_pos",
+                            showlegend=True,
+                            line=dict(color="#F59E0B", width=1.45, dash="dashdot"),
+                            hovertemplate=(
+                                f"<b>Posible Entrada HeatMap</b>: $%{{y:,.2f}} "
+                                f"({dist_pos_pct:+.2f}% · franja ${zb_hm:,.2f}–${za_hm:,.2f})<extra></extra>"
+                            ),
+                        ),
+                        row=1,
+                        col=1,
+                    )
+                    pildoras_derecha.append(
+                        {
+                            "y_real": pos_ent,
+                            "texto": f"<b>POS</b> · ${pos_ent:,.2f}",
+                            "bg": "#78350F",
+                            "borde": "#F59E0B",
+                            "fg": "#FEF3C7",
+                            "conector": "#F59E0B",
+                            "grp": "hm_pos",
+                        }
+                    )
+            else:
+                ent_ret_hm = float(plan_heatmap.get("entrada_retesteo", pos_ent))
+                if (pos_ent - ent_ret_hm) >= max(0.15, px_ref_sr * 0.0035) and (
+                    entry_ref is None or abs(ent_ret_hm - float(entry_ref)) >= max(0.05, px_ref_sr * 0.0025)
+                ):
+                    fig.add_trace(
+                        go.Scatter(
+                            x=[x_caja_ini, fecha_conector],
+                            y=[ent_ret_hm, ent_ret_hm],
+                            mode="lines",
+                            name="Retesteo Zona Activa",
+                            legendgroup="hm_pos",
+                            showlegend=True,
+                            line=dict(color="#2DD4BF", width=1.25, dash="dot"),
+                            hovertemplate=(
+                                f"<b>Retesteo Zona Activa</b>: $%{{y:,.2f}} "
+                                f"(franja activa ${zb_hm:,.2f}–${za_hm:,.2f})<extra></extra>"
+                            ),
+                        ),
+                        row=1,
+                        col=1,
+                    )
 
     # ---- LÍNEAS OPERATIVAS DEL PLAN ----
     niveles_operativos: List[Tuple[Optional[float], str, str, str, str, str, float, str]] = [
