@@ -1,0 +1,51 @@
+name: Radar 1D y Vigilante HeatMap al Cierre
+
+on:
+  schedule:
+    # Lunes a viernes a las 21:30 UTC (4:30 PM Colombia; 4:30 PM EST / 5:30 PM EDT tras cierre NY)
+    - cron: "30 21 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      enviar_correo_prueba:
+        description: "Ejecutar diagnóstico y enviar correo Dark Terminal ahora (incluso sin alertas nuevas)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  radar-heatmap-cierre:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instalar dependencias cuantitativas
+        run: pip install requests pandas numpy yfinance lxml
+
+      - name: Escanear cierre 1D + Zonas HeatMap y notificar
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
+          EMAIL_APP_PASSWORD: ${{ secrets.EMAIL_APP_PASSWORD }}
+          EMAIL_RECEIVER: ${{ secrets.EMAIL_RECEIVER }}
+          MODO_PRUEBA: ${{ github.event.inputs.enviar_correo_prueba || 'false' }}
+        run: python scripts/radar_heatmap_cierre.py
+
+      - name: Guardar memoria anti-repetición del Radar HeatMap
+        run: |
+          git config user.name "InverSync Radar"
+          git config user.email "actions@github.com"
+          if [ -n "$(git status --porcelain scripts/estado_radar_heatmap.json)" ]; then
+            git add scripts/estado_radar_heatmap.json
+            git commit -m "chore: actualizar memoria radar heatmap 1d"
+            git pull --rebase origin main || true
+            git push
+          fi
